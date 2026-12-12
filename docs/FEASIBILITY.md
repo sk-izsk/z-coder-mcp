@@ -117,4 +117,4 @@ Spend roughly 3–5 working days on the first investigation across both apps, ch
 
 Accessibility automation can sometimes manipulate desktop controls, but focus changes, hidden windows, locked sessions, and app updates make it a poor default for approvals and unattended replies. Evaluate it only as an explicit fallback with separate reliability expectations.
 
-No experiment above has been executed yet. The deliverable of this phase is a decision supported by evidence, not a visually convincing mock application.
+The initial live inventory has now been executed; see [current findings and runnable tools](DEVELOPMENT.md). Existing-session observation/input experiments have not passed yet. The deliverable of this phase is a decision supported by evidence, not a visually convincing mock application.
