@@ -11,12 +11,23 @@ The user opened a new local Code conversation in each official desktop app in th
 | Send a unique harmless marker into that running session | Passed using bundled official CLI `queue` | Passed using the session's local peer inbox |
 | Observe the assistant's exact marker reply | Passed in the original desktop thread and local transcript | Passed in that session's local transcript |
 | Match transcript session identity and inbound/outbound marker | Passed | Passed |
-| Resolve structured questions | Not tested | Not tested |
+| Generate/detect a native multiple-choice question | Passed: async question tool | Passed: AskUserQuestion |
+| Reply to the native question through ordinary chat | Choice acknowledged by agent; native card resolution unverified | Did not resolve pending AskUserQuestion |
 | Resolve tool approval prompts | Not tested | Peer messages cannot grant approval; other route needed |
 | Phone notification delivery | Not implemented | Not implemented |
 | Remote operation over mobile data | Not tested | Not tested |
 
 Both delivery receipts are stored privately under the ignored `reports/` directory. Each receipt includes the selected session ID, unique marker, submission outcome, and independent transcript verification. Unrelated project conversations were not used as message targets.
+
+## Native question experiment
+
+Both selected sessions were asked to use their actual question tool for “Which theme should the test prototype use?” with Light, Dark, and System default. The transcripts showed Codex calling `request_user_input_async` with those options and Claude calling `AskUserQuestion` with the same question. This was not a plain-text imitation.
+
+The companion then sent “System default” as a normal chat reply to each. Codex produced `QUESTION_TEST_SELECTED:System default` in a subsequent turn. This proves the agent received/interpreted the choice, but no authoritative native-form resolution event was observed. The async tool's `accepted: true` response only confirms form creation.
+
+Claude remained paused at the original `AskUserQuestion` call; its transcript had no matching tool result. Posting the answer to its peer inbox did not satisfy that callback. This is the first demonstrated interaction limit of the prototype. A proper question-response adapter is needed, such as a supported hook integrated before the question is issued. Plain peer messages must not be treated as tool answers or permission approval.
+
+The prototype now displays extracted question text/options. Claude's question is labeled as requiring a desktop answer; Codex allows ordinary chat below while explaining that its option card is not synchronized. It does not expose a fabricated native-answer button. The Claude test chat may still be waiting for its desktop selection; no real-work chat was blocked by this experiment.
 
 Codex ran a new completed turn in the same persistent desktop thread after an external queue submission, without requesting `--resume`. The desktop's own thread reader and an independent read of its local conversation file both showed the marker. The desktop reader was used only to validate the experiment; it is not assumed to be available to an external Android companion.
 

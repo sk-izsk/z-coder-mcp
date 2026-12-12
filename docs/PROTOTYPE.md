@@ -7,6 +7,7 @@ The user requested a quick working test before investing in the full Android app
 - One inbox for the two explicitly enrolled desktop test conversations.
 - Read user/assistant text from selected local conversation files; no hidden reasoning, raw account metadata, or tool outputs are returned.
 - Poll for new messages every three seconds while the page is visible.
+- Display native option-question text and choices extracted from the selected transcripts. Native answer callbacks are not connected: Claude requires the desktop answer; Codex can interpret a chat reply, while its original form's resolution remains unverified.
 - Send follow-up messages through the official Codex queue and Claude's experimental local inbox.
 - Preserve drafts for the tab's lifetime and store command receipts to avoid blind retries.
 - Authenticate browser requests with a generated local connection key.
@@ -47,7 +48,7 @@ Keys, receipt records, actual session UUIDs, transcript paths, generated QR imag
 
 ## Verification completed
 
-43 local automated tests pass, including prototype transcript filtering, incomplete records, wrong identity, stable host identity, unknown-session rejection, duplicate command suppression, and uncertain-delivery behavior. Live HTTP checks returned 401 without authentication, 200 with authentication, and 403 for a foreign Origin.
+50 local automated tests pass, including prototype transcript filtering, incomplete records, wrong identity, stable host identity, unknown-session rejection, duplicate command suppression, uncertain-delivery behavior, and structured-question detection without false resolution. Live HTTP checks returned 401 without authentication, 200 with authentication, and 403 for a foreign Origin.
 
 A temporary Chromium browser submitted a harmless marker through the actual web composer to **each** test conversation. Exact assistant replies appeared in the browser from both original desktop sessions. The browser also verified that the connection key was removed from the URL.
 

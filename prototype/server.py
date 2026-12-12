@@ -18,6 +18,7 @@ import threading
 import uuid
 
 from tools.codex_queue_test import execute
+from prototype.questions import extract_questions
 
 WEB = Path(__file__).parent / "web"
 MAX_HISTORY = 8 * 1024 * 1024
@@ -40,6 +41,7 @@ def read_messages(session):
     items = []
     identity = False
     partial = False
+    observed_rows = []
     for index, line in enumerate(lines):
         try:
             data = json.loads(line)
@@ -48,6 +50,7 @@ def read_messages(session):
             continue
         if not isinstance(data, dict):
             continue
+        observed_rows.append(data)
         if session["provider"] == "codex":
             if data.get("type") == "session_meta":
                 identity = data.get("payload", {}).get("id") == session["id"]
@@ -87,7 +90,8 @@ def read_messages(session):
                       "role": role, "text": text, "timestamp": data.get("timestamp")})
     if not identity:
         raise Problem(409, "The conversation identity no longer matches. Reconnect the test session.")
-    return {"messages": items[-200:], "partial": partial or bool(raw and not raw.endswith(b"\n")),
+    return {"messages": items[-200:], "questions": extract_questions(session["provider"], observed_rows, session["id"]),
+            "partial": partial or bool(raw and not raw.endswith(b"\n")),
             "truncated": len(items) > 200}
 
 
@@ -133,7 +137,8 @@ class App:
         return {"computer": self.config["computer"], "sessions": [
             {"key": key, "id": s["id"], "provider": s["provider"], "title": s["title"],
              "project": Path(s["workspace"]).name, "computerId": self.config["computer"]["id"],
-             "capabilities": {"readMessages": True, "sendMessage": True, "answerApproval": False},
+             "capabilities": {"readMessages": True, "sendMessage": True,
+                              "observeQuestions": True, "resolveStructuredQuestion": False, "answerApproval": False},
              "experimental": s["provider"] == "claude"}
             for key, s in self.sessions.items()]}
 
@@ -171,7 +176,9 @@ class App:
                 raise
         try:
             # Verify the configured transcript identity before any dispatch.
-            read_messages(session)
+            history = read_messages(session)
+            if session["provider"] == "claude" and any(q["state"] == "pending" for q in history["questions"]):
+                raise Problem(409, "Claude is waiting for a native question answer. Answer it in Claude Desktop before sending another message.")
             if session["provider"] == "codex":
                 experiment = {"threadId": session["id"], "marker": command_id,
                               "command": [session["binary"], "queue", "--thread", session["id"], "--message", text]}

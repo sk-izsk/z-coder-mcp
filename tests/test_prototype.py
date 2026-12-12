@@ -79,6 +79,17 @@ class PrototypeTests(unittest.TestCase):
                         {"type": "text", "text": "READY request"}]}}])
         self.assertEqual([m["text"] for m in read_messages(self.session)["messages"]], ["hello", "READY request"])
 
+    def test_pending_claude_question_blocks_ordinary_message_dispatch(self):
+        self.session["provider"] = "claude"
+        self.write([{"type": "assistant", "sessionId": self.sid, "message": {"content": [
+            {"type": "tool_use", "id": "q1", "name": "AskUserQuestion", "input": {"questions": [
+                {"question": "Theme?", "options": [{"label": "Dark"}]}]}}]}}])
+        app = self.app()
+        with patch("prototype.server.claude_send") as send:
+            result = app.send("claude:" + self.sid, {"commandId": str(uuid.uuid4()), "text": "Dark"})
+            self.assertEqual(result["status"], "rejected")
+            send.assert_not_called()
+
     def test_command_id_cannot_be_reused_for_another_message(self):
         self.write([self.header()])
         app = self.app()
