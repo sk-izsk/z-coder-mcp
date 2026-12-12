@@ -19,3 +19,6 @@ dist/
 .kotlin/
 *.xcuserstate
 xcuserdata/
+
+# Machine-specific generated MCP registrations
+/.mcp.json

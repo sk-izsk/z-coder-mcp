@@ -1,7 +1,11 @@
 import SwiftUI
 import Shared
+import VisionKit
+import AVFoundation
+import UniformTypeIdentifiers
 
 @main struct ZCoderApp: App {
+    @UIApplicationDelegateAdaptor(BridgeAppDelegate.self) private var appDelegate
     var body: some Scene {WindowGroup {RootView().tint(.blue)}}
 }
 
@@ -39,36 +43,41 @@ private struct PageBackground: View {
 
 struct RootView: View {
     @State private var store=BridgeStore()
+    @State private var selectedTab="Computers"
     @State private var selection:String?
     @State private var compactColumn:NavigationSplitViewColumn = .sidebar
     @State private var setup=false
     @Environment(\.scenePhase) private var phase
     var body:some View {
-        TabView {
+        TabView(selection:$selectedTab) {
             NavigationSplitView(preferredCompactColumn:$compactColumn) {
                 ZStack {
                     PageBackground()
-                    List(selection:$selection) {
+                    List {
                         Section {
                             VStack(alignment:.leading,spacing:8) {
                                 Text("Your work,\nwithin reach.").font(.largeTitle.bold())
                                 Text("Keep coding on your desktop. Pick up the conversation here.").foregroundStyle(.secondary)
                             }.padding(.vertical,16)
                         }.listRowBackground(Color.clear)
-                        if let snapshot=store.snapshot {
+                        ForEach(store.computers.sorted {$0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending}) {computer in
                             Section {
-                                if store.online {
-                                    NavigationLink(value:snapshot.computer.id) {computerRow(snapshot)}
-                                } else {computerRow(snapshot)}
-                                Button(store.keyRejected ? "Pair again":"Reconnect") {if store.keyRejected {setup=true} else {Task {await store.retry()}}}
-                                Button("Remove computer",role:.destructive) {store.disconnect();selection=nil}
+                                Button {Task {await store.switchComputer(computer.id);if store.online {selection=computer.id}}} label: {
+                                    VStack(alignment:.leading,spacing:8) {
+                                        Label(computer.name,systemImage:computer.status=="pair_again" ? "key.fill":"desktopcomputer").font(.headline).accessibilityIdentifier("connectedComputer")
+                                        HStack {Circle().fill(computer.status=="online" ? .green:computer.status=="pair_again" ? .orange:.gray).frame(width:8,height:8);Text(computer.status=="online" ? "Online":computer.status=="pair_again" ? "Pair again · key rejected":computer.status=="offline" ? "Offline · waiting for computer":"Checking connection…")}.font(.subheadline)
+                                    }.padding(.vertical,10)
+                                }
+                                if store.selectedComputer==computer.id {Button("Remove computer",role:.destructive) {store.disconnect();selection=nil}}
                             }
                         }
                         Section {
                             Button("Add computer",systemImage:"plus.circle.fill") {setup=true}.accessibilityIdentifier("addComputer")
+                            Button("Enable notifications",systemImage:"bell") {Task {await store.allowNotifications()}}
+                            Text(store.pushStatus).font(.caption).foregroundStyle(.secondary)
                             if store.connecting {ProgressView("Connecting…")}
                             if let error=store.error {Text(error).font(.footnote).foregroundStyle(.secondary)}
-                            Text("Local network test · foreground chat\nKeep your Mac awake and your test chats open.").font(.footnote).foregroundStyle(.secondary)
+                            Text("Private companion\nKeep the computer awake and its companion running.").font(.footnote).foregroundStyle(.secondary)
                         }.listRowBackground(Color.clear)
                     }.scrollContentBackground(.hidden).navigationTitle("Computers")
                 }
@@ -80,18 +89,20 @@ struct RootView: View {
                         ZStack {PageBackground();ContentUnavailableView("Your desktop, connected",systemImage:"bubble.left.and.bubble.right",description:Text("Add your Mac to follow its conversations here."))}
                     }
                 }
-            }.tabItem {Label("Computers",systemImage:"desktopcomputer")}
-            NavigationStack {UsageView()}.tabItem {Label("Usage",systemImage:"chart.bar")}
+            }.tabItem {Label("Computers",systemImage:"desktopcomputer")}.tag("Computers")
+            NavigationStack {UsageView(store:store)}.tabItem {Label("Usage",systemImage:"chart.bar")}.tag("Usage")
         }
         .onAppear {store.setForeground(phase == .active)}
         .task {
             #if DEBUG
             // UI-test process environment only; never bundled credentials or a production bypass.
-            if let link=ProcessInfo.processInfo.environment["ZCODER_UI_TEST_CONNECTION"] {await store.connect(link,remember:false)}
+            if let link=ProcessInfo.processInfo.environment["ZCODER_UI_TEST_CONNECTION"] {await store.connect(link,remember:false);if let key=ProcessInfo.processInfo.environment["ZCODER_UI_TEST_SESSION"] {store.notificationChat=key}}
             #endif
         }
         .onChange(of:phase) {_,value in store.setForeground(value == .active)}
         .onChange(of:store.snapshot?.computer.id) {_,value in if value==nil {selection=nil}}
+        .onChange(of:store.notificationUsage) {_,_ in selectedTab="Usage"}
+        .onChange(of:store.notificationChat) {_,key in if key != nil {selection=store.selectedComputer}}
         .onChange(of:selection) {_,value in compactColumn = value == nil ? .sidebar:.detail}
         .onOpenURL {url in
             guard url.scheme=="zcoder",url.host=="connect",let link=URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{$0.name=="link"})?.value else {return}
@@ -115,25 +126,65 @@ private struct ConnectionSheet: View {
     @State private var link=""
     @State private var remember=true
     @State private var validation:String?
+    @State private var scanning=false
+    @State private var codeMode=false
+    @State private var address=""
+    @State private var code=""
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
     var body:some View {
         NavigationStack {
             ZStack {
                 PageBackground()
-                GlassGroup {VStack(alignment:.leading,spacing:20) {
+                ScrollView {VStack(alignment:.leading,spacing:20) {
                     Image(systemName:"desktopcomputer.and.arrow.down").font(.largeTitle).foregroundStyle(.tint)
                     Text("Bring your chats along.").font(.title.bold())
-                    Text("Open the private mobile setup page on your Mac and paste its connection link. Use the same trusted local network.").foregroundStyle(.secondary)
-                    SecureField("Connection link",text:$link).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).accessibilityIdentifier("connectionLink")
-                    Toggle("Remember securely on this device",isOn:$remember)
+                    Text("Scan the QR displayed on your computer, or paste its private connection link. Use the same trusted local network.").foregroundStyle(.secondary)
+                    Button("Scan QR code",systemImage:"qrcode.viewfinder") {
+                        Task {
+                            guard DataScannerViewController.isSupported else {validation="Camera scanning is unavailable on this device. Paste the connection link instead.";return}
+                            let status=AVCaptureDevice.authorizationStatus(for:.video)
+                            var allowed=status == .authorized
+                            if status == .notDetermined {allowed=await AVCaptureDevice.requestAccess(for:.video)}
+                            if allowed && DataScannerViewController.isAvailable {scanning=true}
+                            else {validation="Allow camera access in Settings, or paste the connection link instead."}
+                        }
+                    }.buttonStyle(.bordered)
+                    Toggle("Use connection code",isOn:$codeMode)
+                    if codeMode {
+                        VStack(alignment:.leading,spacing:6) {
+                            Text("Computer address").font(.caption).foregroundStyle(.secondary)
+                            TextField("Computer address",text:$address,prompt:Text("http://192.168.1.10:47931").foregroundColor(.secondary)).accessibilityLabel("Computer address").accessibilityIdentifier("pairAddress").textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                        }
+                        VStack(alignment:.leading,spacing:6) {
+                            Text("6-character code").font(.caption).foregroundStyle(.secondary)
+                            TextField("6-character code",text:$code,prompt:Text("AB2CD3").foregroundColor(.secondary)).accessibilityLabel("6-character code").accessibilityIdentifier("pairCode").textInputAutocapitalization(.characters).autocorrectionDisabled().textFieldStyle(.roundedBorder).onChange(of:code) {_,value in code=String(value.uppercased().filter {$0.isLetter || $0.isNumber}.prefix(6))}
+                        }
+                        Text("Enter the address below your computer's QR. The code expires after five minutes.").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        SecureField("Connection link",text:$link).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).accessibilityIdentifier("connectionLink")
+                        Toggle("Remember securely on this device",isOn:$remember)
+                    }
                     if let validation {Text(validation).font(.footnote).foregroundStyle(.red)}
                     Button("Connect") {
-                        do {_=try BridgeCodec.shared.connection(link:link);Task {await store.connect(link,remember:remember)};dismiss()}
-                        catch {validation="Paste the complete private connection link from your Mac."}
-                    }.glassAction().disabled(link.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty).accessibilityIdentifier("confirmConnection")
-                }.padding(24).glassPanel().padding(24).frame(maxWidth:560)}
+                        if codeMode {Task {if await store.pair(address:address,code:code) {dismiss()} else {validation=store.error}}}
+                        else {do {_=try BridgeCodec.shared.connection(link:link);Task {await store.connect(link,remember:remember)};dismiss()}
+                        catch {validation="Paste the complete private connection link from your Mac."}}
+                    }.glassAction().disabled(codeMode ? code.count != 6 || address.isEmpty:link.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty).accessibilityIdentifier("confirmConnection")
+                }.padding(24).background(scheme == .dark ? Color(white:0.07):.white,in:.rect(cornerRadius:26)).overlay {RoundedRectangle(cornerRadius:26).strokeBorder(.primary.opacity(0.12),lineWidth:0.5)}.padding(24).frame(maxWidth:560)}
             }.navigationTitle("Connect your Mac").toolbar {Button("Cancel") {dismiss()}}
         }.presentationDetents([.large])
+        .fullScreenCover(isPresented:$scanning) {
+            NavigationStack {
+                CameraQRScanner {value in
+                    do {if value.hasPrefix("zcoder-pair:") {let scanned=try BridgeCodec.shared.pairingScan(value:value);address=scanned.address;code=scanned.code;codeMode=true} else {link=try BridgeCodec.shared.scannedConnection(value:value);codeMode=false};validation=nil}
+                    catch {validation="This is not a valid Z Coder connection QR."}
+                    scanning=false
+                } failed:{validation="Camera scanning is unavailable. Paste the connection link instead.";scanning=false}
+                .ignoresSafeArea(edges:.bottom).navigationTitle("Scan your Mac's QR")
+                .toolbar {Button("Cancel") {scanning=false}}
+            }
+        }
     }
 }
 
@@ -168,21 +219,29 @@ struct ChatsView: View {
                         HStack(alignment:.top,spacing:14) {
                             ProviderBadge(name:chat.providerName)
                             VStack(alignment:.leading,spacing:6) {
-                                Text(chat.title).font(.headline).accessibilityIdentifier("chat-\(chat.provider)")
+                                HStack {Text(chat.title).font(.headline).lineLimit(2).accessibilityIdentifier("chat-\(chat.key)");if chat.unread {Circle().fill(.blue).frame(width:8,height:8).accessibilityLabel("Unread")}}
                                 Text("\(chat.providerName) · \(chat.project)").font(.caption).foregroundStyle(.secondary)
+                                Text(Date(timeIntervalSince1970:chat.updatedAt),style:.relative).font(.caption2).foregroundStyle(.secondary)
                                 Text(chat.preview.isEmpty ? "Open conversation":chat.preview).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-                                if !chat.capabilities.sendMessage {Text("Desktop session closed · history available").font(.caption2)}
+                                if !chat.capabilities.sendMessage {Text(chat.statusDetail).font(.caption2).lineLimit(2)}
                             }
                         }.padding(.vertical,8)
                     }.listRowBackground(Color.clear)
                     .swipeActions {Button("Hide",role:.destructive) {removing=chat}}
                     .contextMenu {Button("Hide from this app",role:.destructive) {removing=chat}}
                 }
-                if chats.isEmpty {Text("No conversations match. Only enrolled test chats appear in this build.").foregroundStyle(.secondary).listRowBackground(Color.clear)}
+                if chats.isEmpty {Text("No conversations match. History may still be indexing.").foregroundStyle(.secondary).listRowBackground(Color.clear)}
+                if store.snapshot?.nextCursor != nil {Button(store.loadingMoreChats ? "Loading…":"Load more conversations") {Task {await store.moreChats()}}.disabled(store.loadingMoreChats).listRowBackground(Color.clear)}
                 if !store.hidden.isEmpty {Button("Restore hidden chats") {store.restore()}.listRowBackground(Color.clear)}
             }.listStyle(.plain).scrollContentBackground(.hidden)
         }
+        .navigationDestination(isPresented:Binding(get:{store.notificationChat != nil},set:{if !$0 {store.notificationChat=nil}})) {
+            if let key=store.notificationChat,let chat=store.snapshot?.sessions.first(where:{$0.key==key}) {ChatView(store:store,chat:chat)}
+            else {ContentUnavailableView("Conversation unavailable",systemImage:"bubble.left",description:Text("Search for this conversation after history finishes indexing."))}
+        }
         .navigationTitle("Conversations").searchable(text:$query,prompt:"Projects and chats")
+        .onChange(of:query) {_,_ in store.search(query,provider:provider)}
+        .onChange(of:provider) {_,_ in store.search(query,provider:provider)}
         .confirmationDialog("Hide this chat?",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing=nil}}),titleVisibility:.visible) {
             Button("Hide",role:.destructive) {if let removing {store.hide(removing.key)};removing=nil}
             Button("Cancel",role:.cancel) {removing=nil}
@@ -199,30 +258,36 @@ struct ChatView: View {
     @Bindable var store:BridgeStore
     let chat:BridgeSession
     @State private var followLatest=true
+    @State private var pickingFile=false
+    @State private var showingDetails=false
     @State private var reconnect=false
     @FocusState private var composerFocused:Bool
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var pendingQuestion:Bool {store.history?.questions.contains {$0.state=="pending"} ?? false}
     var body:some View {
+        let chat=store.activeSession?.key==self.chat.key ? store.activeSession! : self.chat
         ZStack {
             PageBackground()
             if !store.online {OfflineView(store:store,reconnect:{reconnect=true})}
             else {ScrollViewReader {proxy in
                 ScrollView {
                     LazyVStack(alignment:.leading,spacing:14) {
-                        if store.nextBefore != nil && store.messages.count<600 {Button("Load earlier messages") {followLatest=false;Task {await store.older()}}.frame(maxWidth:.infinity)}
+                        if store.nextBefore != nil {Button("Load earlier messages") {followLatest=false;Task {await store.older()}}.frame(maxWidth:.infinity)}
                         if store.loadingHistory {ProgressView().frame(maxWidth:.infinity)}
-                        ForEach(store.messages,id:\.id) {message in MessageBubble(message:message,provider:chat.providerName).id(message.id)}
+                        if store.history?.partial==true {Text("Some transcript data is incomplete or still syncing.").font(.caption).foregroundStyle(.secondary)}
+                        ForEach(store.messages,id:\.id) {message in MessageBubble(message:message,provider:chat.providerName).id(message.id).onAppear {store.markRead(message.sequence)}}
                         ForEach(store.history?.questions ?? [],id:\.id) {request in QuestionPanel(request:request,busy:store.sending) {answers in Task {await store.answer(request,answers:answers)}}}
                         if let error=store.historyError {Text(error).foregroundStyle(.red).font(.footnote)}
+                        Color.clear.frame(height:1).id("conversationBottom")
                     }.padding(18).frame(maxWidth:820).frame(maxWidth:.infinity)
                 }.defaultScrollAnchor(.bottom)
                 .simultaneousGesture(DragGesture().onChanged {_ in followLatest=false})
                 .onChange(of:store.messages.last?.id) {_,id in
                     guard followLatest,let id else {return}
-                    if reduceMotion {proxy.scrollTo(id,anchor:.bottom)} else {withAnimation(.easeOut(duration:0.18)) {proxy.scrollTo(id,anchor:.bottom)}}
+                    if reduceMotion {proxy.scrollTo("conversationBottom",anchor:.bottom)} else {withAnimation(.easeOut(duration:0.18)) {proxy.scrollTo("conversationBottom",anchor:.bottom)}}
                 }
+                .onChange(of:store.history?.questions.last?.id) {_,_ in if followLatest {proxy.scrollTo("conversationBottom",anchor:.bottom)}}
                 .onChange(of:composerFocused) {_,focused in
                     guard focused,followLatest else {return}
                     Task { @MainActor in
@@ -232,13 +297,23 @@ struct ChatView: View {
                         if reduceMotion {proxy.scrollTo(id,anchor:.bottom)} else {withAnimation(.easeOut(duration:0.18)) {proxy.scrollTo(id,anchor:.bottom)}}
                     }
                 }
-                .overlay(alignment:.bottomTrailing) {if !followLatest {Button("Latest",systemImage:"arrow.down") {followLatest=true;if let id=store.messages.last?.id {proxy.scrollTo(id,anchor:.bottom)}}.buttonStyle(.bordered).padding()}}
+                .overlay(alignment:.bottomTrailing) {if !followLatest || store.viewingEarlier || store.hasNewer {Button("Latest",systemImage:"arrow.down") {followLatest=true;Task {await store.latest();if let id=store.messages.last?.id {proxy.scrollTo(id,anchor:.bottom)}}}.buttonStyle(.bordered).padding()}}
             }}
         }
         .navigationTitle(chat.title).navigationBarTitleDisplayMode(.inline)
-        .toolbar {NavigationLink("Details") {ChatDetails(chat:chat,computer:store.snapshot?.computer.name ?? "Mac")}}
+        .toolbar {Button("Details") {showingDetails=true}}
+        .navigationDestination(isPresented:$showingDetails) {ChatDetails(store:store,chat:chat,computer:store.snapshot?.computer.name ?? "Mac")}
         .safeAreaInset(edge:.bottom) {
             if store.online {VStack(spacing:8) {
+                if store.history?.activity=="working" {HStack {ProgressView();Text("\(chat.providerName) is working…").font(.caption)}}
+                ForEach(store.filesFor(chat.key)) {file in
+                    HStack {
+                        Text(file.name+" · "+(file.status=="uploading" ? "\(Int(file.progress*100))%":file.status)).font(.caption).lineLimit(1)
+                        Spacer()
+                        if file.status=="failed" {Button("Retry") {Task {await store.retryFile(file.id)}}}
+                        Button("Remove") {store.removeFile(file.id)}.disabled(file.status=="uploading")
+                    }.padding(.horizontal)
+                }
                 if let delivery=store.delivery {Text(delivery).font(.caption).foregroundStyle(.secondary).padding(.horizontal)}
                 if store.isUncertain(chat) {
                     Text("Delivery is uncertain. Check the Mac conversation before sending again.").font(.caption).padding(.horizontal)
@@ -248,33 +323,41 @@ struct ChatView: View {
                     Text(pendingQuestion ? "Answer the pending question before sending another message.":chat.statusDetail).font(.footnote).foregroundStyle(.secondary).padding()
                 } else {
                     HStack(alignment:.bottom,spacing:12) {
-                        TextField("Message \(chat.providerName)",text:Binding(get:{store.drafts[chat.key] ?? ""},set:{store.drafts[chat.key]=$0}),axis:.vertical)
+                        Button {pickingFile=true} label: {Image(systemName:"paperclip").frame(width:44,height:44)}.accessibilityLabel("Attach a file").disabled(store.sending)
+                        TextField("Message \(chat.providerName)",text:Binding(get:{store.draftFor(chat.key)},set:{store.setDraft(chat.key,$0)}),axis:.vertical)
                             .lineLimit(1...5).frame(minHeight:44).focused($composerFocused)
                             .contentShape(.rect).onTapGesture {composerFocused=true}.accessibilityIdentifier("messageComposer")
                         Button {Task {await store.send()}} label: {Image(systemName:store.sending ? "ellipsis":"arrow.up").font(.headline).frame(width:44,height:44)}.buttonStyle(.borderedProminent).clipShape(.circle)
                             .accessibilityLabel("Send message").accessibilityIdentifier("sendMessage")
-                            .disabled(store.sending || store.isUncertain(chat) || store.historyError != nil || (store.drafts[chat.key] ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || (store.drafts[chat.key]?.count ?? 0)>8000)
+                            .disabled(store.sending || store.isUncertain(chat) || store.historyError != nil || (store.draftFor(chat.key).trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && store.filesFor(chat.key).isEmpty) || store.filesFor(chat.key).contains {$0.status != "ready"} || store.draftFor(chat.key).count>8000)
                     }.padding(.horizontal,16).padding(.vertical,8).glassPanel().padding(.horizontal,14).padding(.bottom,8)
                 }
             }}
         }
-        .task(id:chat.key) {store.select(chat.key)}
-        .onDisappear {if store.activeKey==chat.key {store.select(nil)}}
+        .fileImporter(isPresented:$pickingFile,allowedContentTypes:[.item],allowsMultipleSelection:false) {result in
+            if case .success(let urls)=result,let url=urls.first {Task {await store.attach(url)}}
+        }
+        .task(id:chat.key) {if store.activeKey != chat.key {store.select(chat.key)}}
+        .onDisappear {if !showingDetails && store.activeKey==chat.key {store.select(nil)}}
         .sheet(isPresented:$reconnect) {ConnectionSheet(store:store)}
     }
 }
 
 private struct MessageBubble: View {
+    @State private var expanded=false
     let message:BridgeMessage
     let provider:String
     @Environment(\.colorScheme) private var scheme
     var body:some View {
         let outgoing=message.role=="user"
+        let long=message.text.utf8.count>8000
+        let visible=expanded || !long ? message.text:String(message.text.prefix(8000))+"…"
         HStack {
             if outgoing {Spacer(minLength:30)}
             VStack(alignment:.leading,spacing:7) {
                 Text(outgoing ? "You":provider).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                Text(message.text).font(message.text.contains("```") ? .system(.body,design:.monospaced):.body).textSelection(.enabled)
+                Text(visible).font(visible.contains("```") ? .system(.body,design:.monospaced):.body).textSelection(.enabled)
+                if long {HStack {Button(expanded ? "Show less":"Expand message") {expanded.toggle()};Button("Copy full text") {UIPasteboard.general.string=message.text}}.font(.caption)}
             }.padding(16).background(outgoing ? (scheme == .dark ? Color(red:0.055,green:0.12,blue:0.23):Color.blue.opacity(0.11)):(scheme == .dark ? Color(white:0.065):Color.white),in:.rect(cornerRadius:22))
             if !outgoing {Spacer(minLength:20)}
         }
@@ -288,7 +371,7 @@ private struct QuestionPanel: View {
     @State private var selections:[String:[String]]=[:]
     var body:some View {
         VStack(alignment:.leading,spacing:14) {
-            Label("Needs your answer",systemImage:"questionmark.bubble").font(.headline)
+            Label(request.kind=="approval" ? "Permission needed · review carefully":request.state=="resolution_unknown" ? "Desktop question · status unknown":"Needs your answer",systemImage:request.kind=="approval" ? "lock.shield":"questionmark.bubble").font(.headline)
             ForEach(request.questions,id:\.text) {question in
                 Text(question.text)
                 ForEach(question.options,id:\.self) {option in
@@ -296,7 +379,7 @@ private struct QuestionPanel: View {
                     Button {
                         let old=selections[question.text,default:[]]
                         selections[question.text]=question.multiSelect ? (selected ? old.filter {$0 != option}:old+[option]):[option]
-                    } label: {HStack {Image(systemName:selected ? "checkmark.circle.fill":"circle");Text(option);Spacer()}.padding(10)}
+                    } label: {HStack {Image(systemName:selected ? "checkmark.circle.fill":"circle");VStack(alignment:.leading,spacing:4) {Text(option);if let detail=question.descriptions[option],!detail.isEmpty {Text(detail).font(.caption).foregroundStyle(.secondary)}}.multilineTextAlignment(.leading);Spacer()}.padding(10)}
                     .buttonStyle(.bordered).disabled(!request.canResolve || busy)
                 }
             }
@@ -306,24 +389,95 @@ private struct QuestionPanel: View {
     }
 }
 
+private func metric(_ number:NSNumber?) -> String {number.map {NumberFormatter.localizedString(from:$0,number:.decimal)} ?? "Unavailable"}
+private func localTime(_ value:String?) -> String {
+    guard let value else {return "Unavailable"}
+    let formatter=ISO8601DateFormatter();formatter.formatOptions=[.withInternetDateTime,.withFractionalSeconds]
+    let date=formatter.date(from:value) ?? ISO8601DateFormatter().date(from:value)
+    return date?.formatted(date:.abbreviated,time:.shortened) ?? value
+}
 struct ChatDetails: View {
+    @Environment(\.scenePhase) private var phase
+    let store:BridgeStore
     let chat:BridgeSession
     let computer:String
     var body:some View {
+        let data=store.details
         ZStack {PageBackground();Form {
-            Section("Conversation") {LabeledContent("Provider",value:chat.providerName);LabeledContent("Project",value:chat.project);LabeledContent("Computer",value:computer);Text(chat.statusDetail).font(.footnote)}
-            Section("Context & tokens") {Text("Unavailable from this bridge. Chat history is live; telemetry is a later connection.")}
-            Section("Estimated API-equivalent cost") {Text("Unavailable · Separate from subscription billing")}
-        }.scrollContentBackground(.hidden)}.navigationTitle("Chat details")
+            Section("Conversation") {LabeledContent("Provider",value:chat.providerName);LabeledContent("Project",value:chat.project);LabeledContent("Computer",value:computer);LabeledContent("Model",value:data?.model ?? chat.model ?? "Unavailable");Text(chat.statusDetail).font(.footnote)}
+            Section("Context window") {
+                LabeledContent("Used tokens",value:metric(data?.context.usedTokens))
+                LabeledContent(data?.context.windowSource=="model_specification" ? "Model maximum":"Capacity",value:metric(data?.context.windowTokens))
+                Text(data?.context.measurement ?? "Unavailable").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Token usage") {
+                LabeledContent("Input",value:metric(data?.tokens.input));LabeledContent("Output",value:metric(data?.tokens.output))
+                LabeledContent("Cache read",value:metric(data?.tokens.cacheRead));LabeledContent("Cache write",value:metric(data?.tokens.cacheWrite))
+                LabeledContent("Reasoning",value:metric(data?.tokens.reasoning));LabeledContent("Provider total",value:metric(data?.tokens.total))
+                Text(data?.coverage ?? "Loading provider diagnostics…").font(.caption).foregroundStyle(.secondary)
+            }
+            Section(data?.cost.label ?? "Estimated cost") {
+                Text(data?.cost.amount.map {$0.doubleValue.formatted(.currency(code:data?.cost.currency ?? "USD"))} ?? data?.cost.minimum.map {String(format:"USD %.4f – %.4f",$0.doubleValue,data?.cost.maximum?.doubleValue ?? $0.doubleValue)} ?? "Unavailable")
+                Text(data?.cost.coverage.isEmpty == false ? data!.cost.coverage:"Separate from subscription billing.").font(.caption).foregroundStyle(.secondary)
+                LabeledContent("Measured",value:localTime(data?.observedAt))
+            }
+        }.scrollContentBackground(.hidden)}.navigationTitle("Chat details").task {while !Task.isCancelled {if phase == .active {await store.loadDetails(chat.key)};do {try await Task.sleep(for:.seconds(5))} catch {return}}}
     }
 }
 struct UsageView: View {
+    let store:BridgeStore
+    @State private var confirm=false
+    @State private var resetBinding:String?
+    @Environment(\.openURL) private var openURL
     var body:some View {
         ZStack {PageBackground();List {
-            ForEach(["Claude","Codex"],id:\.self) {name in Section(name) {
-                LabeledContent("5-hour window",value:"Unavailable");LabeledContent("Weekly window",value:"Unavailable")
-                Text("The chat bridge does not collect account limits yet.").font(.footnote).foregroundStyle(.secondary)
-            }}
-        }.scrollContentBackground(.hidden)}.navigationTitle("Usage")
+            if let message=store.resetMessage {Text(message)}
+            if (store.usage?.accounts ?? []).isEmpty {Section {Text("Connect a computer with a supported account-usage source.").foregroundStyle(.secondary)}}
+            ForEach(Array((store.usage?.accounts ?? []).enumerated()),id:\.offset) {_,account in
+                Section(account.label) {
+                    if let plan=account.plan {Text(plan).font(.caption).foregroundStyle(.secondary)}
+                    if account.stale || !store.online {Text("Stale · showing last-known usage").foregroundStyle(.orange)}
+                    ForEach(account.windows,id:\.id) {window in
+                        VStack(alignment:.leading,spacing:8) {
+                            Text(window.label).font(.headline)
+                            if let used=window.usedPercent {Text("\(metric(used))% used · \(metric(window.remainingPercent))% remaining");ProgressView(value:used.doubleValue,total:100)}
+                            else {Text("Unavailable").foregroundStyle(.secondary)}
+                            Text("Resets: \(localTime(window.resetsAt))").font(.caption).foregroundStyle(.secondary)
+                        }.padding(.vertical,6)
+                    }
+                    if let resets=account.resets {
+                        Text(resets.availableCount.map {"\($0) banked resets available"} ?? "Banked reset availability unknown")
+                        ForEach(resets.credits.filter {$0.status=="available"},id:\.id) {credit in Text("\(credit.title) · expires \(localTime(credit.expiresAt))").font(.caption)}
+                        if (resets.availableCount?.intValue ?? 0)>0 && !account.stale && store.online,let binding=account.accountBinding {Button("Review saved reset") {resetBinding=binding;confirm=true}}
+                    }
+                    Button("Open official Usage & offers") {if let url=URL(string:account.provider=="claude" ? "https://claude.ai/settings/usage":"https://chatgpt.com/codex/settings/usage") {openURL(url)}}
+                    Text("\(account.source) · \(localTime(account.sourceUpdatedAt))").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        }.scrollContentBackground(.hidden)}.navigationTitle("Usage").task {await store.refreshUsage()}
+        .confirmationDialog("Use one saved Codex reset?",isPresented:$confirm,titleVisibility:.visible) {Button("Use saved reset") {Task {if let resetBinding {await store.redeemReset(resetBinding)}}}} message: {Text("This consumes one banked reset when eligible. It does not buy a reset.")}
+    }
+}
+
+private struct CameraQRScanner: UIViewControllerRepresentable {
+    let found:(String)->Void
+    let failed:()->Void
+    func makeCoordinator() -> Coordinator {Coordinator(found:found,failed:failed)}
+    func makeUIViewController(context:Context) -> DataScannerViewController {
+        let controller=DataScannerViewController(recognizedDataTypes:[.barcode(symbologies:[.qr])],qualityLevel:.balanced,recognizesMultipleItems:false,isHighFrameRateTrackingEnabled:false,isPinchToZoomEnabled:true,isGuidanceEnabled:true,isHighlightingEnabled:true)
+        controller.delegate=context.coordinator
+        DispatchQueue.main.async {do {try controller.startScanning()} catch {failed()}}
+        return controller
+    }
+    func updateUIViewController(_ controller:DataScannerViewController,context:Context) {}
+    static func dismantleUIViewController(_ controller:DataScannerViewController,coordinator:Coordinator) {controller.stopScanning()}
+    @MainActor final class Coordinator:NSObject,DataScannerViewControllerDelegate {
+        let found:(String)->Void;let failed:()->Void;private var handled=false
+        init(found:@escaping (String)->Void,failed:@escaping ()->Void) {self.found=found;self.failed=failed}
+        func dataScanner(_ dataScanner:DataScannerViewController,didAdd addedItems:[RecognizedItem],allItems:[RecognizedItem]) {
+            guard !handled else {return}
+            for item in addedItems {if case .barcode(let barcode)=item,let value=barcode.payloadStringValue {handled=true;dataScanner.stopScanning();found(value);return}}
+        }
+        func dataScanner(_ dataScanner:DataScannerViewController,becameUnavailableWithError error:DataScannerViewController.ScanningUnavailable) {guard !handled else {return};handled=true;failed()}
     }
 }

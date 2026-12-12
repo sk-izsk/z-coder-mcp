@@ -1,6 +1,6 @@
 # Z Coder delivery plan
 
-Updated December 12, 2026 (America/Toronto). This is the ordered implementation checklist. [PRODUCT_PLAN.md](PRODUCT_PLAN.md) defines the full behavior; [MOBILE.md](MOBILE.md) describes the native build.
+Updated December 12, 2026 (America/Toronto). **Current delivery evidence and deviations: [implementation ledger](IMPLEMENTATION_STATUS.md).** The numbered list below remains the production target; implemented adapters are not equivalent to live external deployment. The 0.3 remote test path uses a private VPN, with a hosted relay deferred. This is the ordered implementation checklist. [PRODUCT_PLAN.md](PRODUCT_PLAN.md) defines the full behavior; [MOBILE.md](MOBILE.md) describes the native build.
 
 ## Architecture and scope
 

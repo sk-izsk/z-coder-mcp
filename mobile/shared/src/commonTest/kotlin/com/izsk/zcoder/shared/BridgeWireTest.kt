@@ -30,4 +30,31 @@ class BridgeWireTest {
         assertTrue(history.questions.single().questions.single().multiSelect)
         assertEquals("{\"answers\":{\"Theme?\":[\"Dark\"]}}", BridgeCodec.answer(mapOf("Theme?" to listOf("Dark"))))
     }
+    @Test fun setupQrNormalizesAndRejectsUnrelatedCodes() {
+        assertEquals("http://192.168.2.28:47931/#key=$secret", BridgeCodec.scannedConnection("http://192.168.2.28:47931/mobile#key=$secret"))
+        assertFails { BridgeCodec.scannedConnection("https://example.com") }
+    }
+    @Test fun diagnosticsRetainUnknownCountersAndReportedZero() {
+        val details=BridgeCodec.details("""{"model":"test","tokens":{"input":0,"output":12},"context":{"measurement":"estimated","usedTokens":200}}""")
+        assertEquals(0.0,details.tokens.input);assertNull(details.tokens.cacheWrite)
+        val usage=BridgeCodec.usage("""{"accounts":[{"provider":"claude","label":"Claude","stale":false,"windows":[{"id":"session","label":"5h","usedPercent":0}]}],"stale":false}""")
+        assertEquals(0.0,usage.accounts.single().windows.single().usedPercent)
+    }
+    @Test fun pairingQrAndManualFallbackValidateTheSamePrivateAddress() {
+        val invitation=BridgeCodec.pairingScan("zcoder-pair:http://192.168.2.28:47931#code=AB2CD3")
+        assertEquals("AB2CD3",invitation.code)
+        assertEquals(invitation.address,BridgeCodec.pairingAddress("http://192.168.2.28:47931/"))
+        assertFails {BridgeCodec.pairingScan("zcoder-pair:http://8.8.8.8:47931#code=AB2CD3")}
+        assertEquals("http://100.80.1.2:47931",BridgeCodec.connection("http://100.80.1.2:47931/#key=$secret").baseUrl)
+        assertFails {BridgeCodec.connection("http://100.128.1.2:47931/#key=$secret")}
+    }
+
+    @Test fun renderWindowBoundsRowsAndBytesWithoutReordering() {
+        val rows=(0..699).map {BridgeMessage("$it","assistant","x".repeat(10000),sequence=it.toLong())}
+        val older=BridgeCodec.window(rows,true);val latest=BridgeCodec.window(rows,false)
+        assertEquals("0",older.first().id);assertEquals("699",latest.last().id)
+        assertTrue(older.size<600);assertTrue(latest.sumOf {it.text.length.toLong()*2}<=4*1024*1024)
+        assertEquals(latest.map {it.sequence}.sorted(),latest.map {it.sequence})
+    }
+
 }

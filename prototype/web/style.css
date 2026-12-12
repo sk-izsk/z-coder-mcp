@@ -9,3 +9,5 @@
 /* Authenticated build handoff for local mobile testing. */
 .mobile-setup { max-width: 40rem; margin: auto; padding: 24px; display: flex; flex-direction: column; gap: 16px; }
 .mobile-setup input, .mobile-setup button { min-height: 48px; width: 100%; }
+
+#pair-code {font-size:2rem;letter-spacing:.25em;font-family:monospace;font-weight:700} #pair-qr img {border-radius:16px;max-width:100%;background:white} #pair-address {overflow-wrap:anywhere} .mobile-setup section {margin-block:24px;padding:20px;border:1px solid #46526b;border-radius:24px} .mobile-setup details {margin-block:20px}

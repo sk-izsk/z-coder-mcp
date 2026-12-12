@@ -1,28 +1,17 @@
-# Review brief for Claude
+# Claude review brief — 0.3.0
 
-Use this prompt with the current plans, integration evidence and native starter in this project.
+Review the actual code and [implementation ledger](IMPLEMENTATION_STATUS.md), not a blanket completion claim. The user requested autonomous implementation followed by a full phone/iPad test. Source now includes discovery/indexing, native profiles/code pairing, resumable file references, usage/reset controls, scoped interaction hooks and optional push adapters.
 
----
+Prior live evidence: native iPad text round trips to both original desktop test chats; a physical Android human Orange choice recorded in Claude's actual AskUserQuestion result. Codex's native question tool was unavailable in its test session. Current test evidence: Python service tests, shared Kotlin tests, APK/unsigned IPA builds, real quota reads, HTTP pairing/upload checks and read-only iPad/phone UI checks. See [build results](NATIVE_BUILD_RESULTS.md).
 
-Review the current implementation and remaining plan critically. Read `README.md`, `docs/PRODUCT_PLAN.md`, `docs/DELIVERY_PLAN.md`, `docs/MOBILE.md`, `docs/NATIVE_BUILD_RESULTS.md`, `docs/LIVE_RESULTS.md`, `docs/QUESTION_BRIDGE.md`, and `docs/DESIGN.md`. Older `docs/PLAN.md` and `docs/FEASIBILITY.md` preserve earlier investigation; they do not supersede the current product scope.
+Prioritize these review risks:
 
-The user primarily uses the official Codex desktop application and the Code section of Claude Desktop. They want Android and iPad apps that show existing local sessions across multiple computers, report progress, send notifications, answer questions/approvals, and support follow-up chat in the same session. They do not want to adopt a replacement coding environment or launch all sessions through a third-party platform. The browser prototype has verified both original-desktop text round trips and a human-selected Claude native-question answer. Native 0.2.0 clients now connect to the live local bridge. Actual native iPad composer round trips passed for both original desktop test chats; a compact iPhone layout check also passed. Physical Android/iPad/LiveContainer checks remain pending. See docs/MOBILE_TEST.md for the device handoff.
+1. Preserve original-session identity: Codex queues to the original thread without resume; Claude verifies workspace/session/PID start/socket ownership. Protected workspaces must reject every remote interaction, including portable MCP and hook paths.
+2. Separate pairing-code expiry, device-grant expiry/revocation and connection loss. Treat the legacy owner link and trusted-LAN HTTP transport as explicit test compatibility, not production TLS enrollment. Check one-use races, brute-force throttling, token/device binding and secure native persistence.
+3. Audit native async epochs, selection/navigation, file retry scopes, durable command IDs and unknown outcomes. Never retry an uncertain send as a fresh command or a banked reset with another idempotency key.
+4. Inspect history compaction/rewrite, partial JSONL, pagination/unread baselines, bounded native rendering and metadata cache behavior. Unavailable source files must not redirect dispatch or masquerade as live sessions.
+5. Check permission hooks: only explicit matching Allow once / Deny; no permanent rules/input rewrite; timeout falls back to desktop; first-decider host races remain provider-owned. This new hook has synthetic blocking/answer tests, not a live human approval proof.
+6. Keep quota/context/cost separate. Counters may be unknown; cache/reasoning subsets must not double count; Claude cost bounds use request-specific model/rates. A reset deadline alone does not prove recovery. No reset has been auto-redeemed.
+7. Review push privacy/configuration and what each native build can actually do. No Firebase/APNs credentials or tailnet login are present; LiveContainer remote push is unsupported. A generic APNs notification may require opening the app for full choice hydration. Claude promotions are not exposed by the current quota source.
 
-Separate documented support, version-specific evidence, untested assumptions, and unavailable capabilities. Check current primary documentation and, where necessary, public source. Do not claim an SDK or first-party mobile feature automatically permits an independent client to control an already-running desktop session.
-
-Prioritize these questions:
-
-1. What supported endpoint allows an independent client to attach to the actual Codex desktop session owner? Can both clients observe events and resolve requests without changing ownership or losing desktop tools?
-2. What supported path submits arbitrary follow-up text into an existing Claude Desktop Code session? Are hooks sufficient for questions and approvals in that desktop host, including timeout/race handling and prompt coverage?
-3. Does any proposed approach accidentally create a second runtime, fork a conversation, resume a transcript elsewhere, or depend on writing private databases?
-4. Can ambiguous command delivery be reconciled without repeating execution? Does the design correctly distinguish a local receipt from provider acceptance?
-5. Are device pairing, request identity, stale approvals, host sleep, Android background delivery, and notification privacy handled adequately?
-6. Does the Android design make the right session and action clear, support large text and TalkBack, and avoid alert fatigue?
-7. Are the native Android and local-service choices proportionate for a personal tool? Are estimates conditional enough on the integration findings?
-8. Does the account usage design distinguish subscription windows from chat context, tokens and API-equivalent estimates? Are unknown/stale values, compaction, cumulative counters, cache overlap and account identity across computers handled correctly? SessionWatcher MCP exposes account limits, not all chat diagnostics.
-9. Do chat visibility tombstones survive discovery/resync, and are removal, cache clearing, project unenrollment and original-provider deletion distinct operations?
-10. Are cursor pagination, virtualization, stable scroll anchors and bounded caches sufficient for the proposed 10,000-chat/100,000-message tests? Does shared Kotlin logic preserve native Android/iPad behavior without premature framework complexity?
-
-Deliver a prioritized review with blockers first. For every feasibility claim, provide a source or a concrete experiment. Identify any less complex design that preserves the user's actual desktop workflow. Do not substitute a service-owned-session demo for existing-session support.
-
-Conclude with the next milestone that is justified by evidence, any blocked capabilities and concrete changes to the plan. Do not change provider settings, send messages to existing work chats, or run interaction tests against real work sessions during this read-only review. LiveContainer remote push is unsupported and must not be presented as merely untested.
+Run `make test`, `sh scripts/build-apk.sh`, `sh scripts/build-ipa.sh`. Native integration checks are explicit opt-in and default to read-only. Never send to the protected Z-Tube conversation. Private reports, logs, connection keys, QR secrets, real IDs and artifacts stay outside Git.

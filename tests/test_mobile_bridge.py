@@ -68,6 +68,12 @@ class MobileBridgeTests(unittest.TestCase):
             status, body = get(route + "?limit=50")
             self.assertEqual(status, 200)
             self.assertEqual(len(json.loads(body)["messages"]), 50)
+            client=http.client.HTTPConnection("127.0.0.1",server.server_port,timeout=3)
+            client.request("GET",route+"?limit=50",headers={"Authorization":"Bearer "+self.config["token"]})
+            response=client.getresponse();tag=response.getheader("ETag");response.read();client.close()
+            self.assertIsNotNone(tag)
+            self.assertEqual(get(route+"?limit=50",extra={"If-None-Match":tag})[0],304)
+            self.assertEqual(get(route+"?limit=50",False,{"If-None-Match":tag})[0],401)
             for query in ("limit=201", "before=-1", "before=oops", "limit=1&limit=2", "unknown=1"):
                 self.assertEqual(get(route + "?" + query)[0], 400)
             self.assertEqual(get("/api/sessions", False)[0], 401)
@@ -76,3 +82,21 @@ class MobileBridgeTests(unittest.TestCase):
             self.assertEqual(get("/mobile", False)[0], 200)
         finally:
             server.shutdown(); server.server_close(); thread.join(timeout=2)
+
+
+class AttachmentReceiptMigrationTests(unittest.TestCase):
+    setUp=MobileBridgeTests.setUp
+    def test_upload_receipt_identity_survives_private_state_directory_migration(self):
+        import hashlib,shutil,uuid
+        from unittest.mock import patch
+        app=App(self.config,self.root);key='codex:'+self.sid;identifier=str(uuid.uuid4());data=b'fixture'
+        app.attachments.create(identifier,key,'fixture.txt',len(data),hashlib.sha256(data).hexdigest())
+        app.attachments.chunk(identifier,key,0,data);app.attachments.finish(identifier,key)
+        command={'text':'Read this fixture','commandId':str(uuid.uuid4()),'attachments':[identifier]}
+        with patch('prototype.server.execute',return_value={'status':'queued'}) as dispatch:
+            self.assertEqual(app.send(key,command)['status'],'queued')
+            with tempfile.TemporaryDirectory() as moved:
+                shutil.copytree(self.root,moved,dirs_exist_ok=True)
+                restored=App(self.config,moved)
+                self.assertEqual(restored.send(key,command)['status'],'queued')
+            self.assertEqual(dispatch.call_count,1)

@@ -26,3 +26,27 @@ for (const [platform, filename] of [["android", "z-coder-debug.apk"], ["ipad", "
     } catch (error) { status.textContent = error.message; }
   };
 }
+
+let expiryTimer;
+document.getElementById('generate-code').addEventListener('click',async()=>{
+  const status=document.getElementById('status');
+  try {
+    const response=await fetch('/api/pairing/invite',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:'{}'});
+    if(!response.ok) throw new Error('Reconnect the setup page first.');
+    const invite=await response.json();
+    const target=document.getElementById('pair-qr');target.replaceChildren();
+    if(invite.qrSvg) {const blob=new Blob([invite.qrSvg],{type:'image/svg+xml'});const url=URL.createObjectURL(blob);const image=new Image();image.alt='Single-use pairing QR';image.width=260;image.height=260;image.onload=()=>URL.revokeObjectURL(url);image.src=url;target.append(image);}
+    document.getElementById('pair-code').textContent=invite.code;
+    document.getElementById('pair-address').textContent='Computer address: '+invite.address;
+    clearInterval(expiryTimer);
+    const update=()=>{const left=Math.ceil(invite.expiresAt-Date.now()/1000);document.getElementById('pair-expiry').textContent=left>0?'Pairing code expires in '+Math.floor(left/60)+':'+String(left%60).padStart(2,'0'):'Pairing code expired. Generate a new one. Your computer may still be online.';if(left<=0){target.style.opacity='.2';clearInterval(expiryTimer);}else target.style.opacity='1';};update();expiryTimer=setInterval(update,1000);
+  } catch(error) {status.textContent=error.message;}
+});
+
+async function computerHealth(){
+  const label=document.getElementById('computer-status');
+  try {const response=await fetch('/api/health',{headers:{Authorization:'Bearer '+token}});label.textContent=response.ok?'● Computer online':response.status===401?'Device trust required · reopen the private setup link':'Computer unavailable';}
+  catch {label.textContent='Computer offline · reconnect the companion. This is separate from code expiry.';}
+}
+computerHealth();setInterval(computerHealth,15000);
+if(token) document.getElementById('generate-code').click();

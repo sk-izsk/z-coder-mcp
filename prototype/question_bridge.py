@@ -62,11 +62,11 @@ class QuestionBridge:
         self.directory = Path(directory) / "questions"
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
 
-    def create(self, session_id, tool_input, tool_use_id=None, timeout=540):
+    def create(self, session_id, tool_input, tool_use_id=None, timeout=540, kind="question"):
         questions = validate_questions(tool_input.get("questions"))
         request = {"id": str(uuid.uuid4()), "sessionId": session_id, "toolUseId": tool_use_id,
                    "questions": questions, "input": tool_input, "status": "pending",
-                   "pid": os.getpid(), "expiresAt": time.time() + timeout}
+                   "pid": os.getpid(), "expiresAt": time.time() + timeout, "kind": kind}
         request["digest"] = hashlib.sha256(json.dumps(tool_input, sort_keys=True).encode()).hexdigest()
         save(self.directory / (request["id"] + ".json"), request)
         return request
@@ -86,7 +86,7 @@ class QuestionBridge:
                     {"text": q["question"], "multiSelect": bool(q.get("multiSelect")),
                      "options": [o["label"] for o in q["options"]],
                      "descriptions": {o["label"]: str(o.get("description", "")) for o in q["options"]}}
-                    for q in item["questions"]], "state": "pending", "canResolve": True,
+                    for q in item["questions"]], "kind": item.get("kind","question"), "state": "pending", "canResolve": True,
                     "replyAsChat": False, "expiresAt": item["expiresAt"]})
             except (OSError, ValueError, KeyError):
                 continue

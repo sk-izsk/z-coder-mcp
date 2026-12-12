@@ -7,6 +7,8 @@ import time
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from prototype.question_bridge import QuestionBridge
+from companion.claude_hooks import allowed
+from companion.paths import state_directory
 
 
 def run(payload, directory):
@@ -19,7 +21,8 @@ def run(payload, directory):
     selected = next((s for s in config["sessions"] if s["provider"] == "claude"
                      and s["id"] == payload.get("session_id") and s["workspace"] == payload.get("cwd")), None)
     if not selected:
-        return {}
+        if not allowed(payload,directory):return {}
+        selected={"id":payload["session_id"]}
     bridge = QuestionBridge(directory)
     request = bridge.create(selected["id"], payload["tool_input"], payload.get("tool_use_id"))
     while time.time() < request["expiresAt"]:
@@ -35,7 +38,7 @@ def run(payload, directory):
 if __name__ == "__main__":
     try:
         payload = json.loads(sys.stdin.buffer.read(65537))
-        result = run(payload, ROOT / "reports/prototype")
+        result = run(payload, state_directory())
     except Exception:
         result = {}
     print(json.dumps(result))

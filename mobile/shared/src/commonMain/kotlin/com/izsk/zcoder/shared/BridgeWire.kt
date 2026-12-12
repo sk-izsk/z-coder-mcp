@@ -7,6 +7,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /** Local-prototype credentials. Never include the token in logs or diagnostics. */
+class PairingConnection(val address:String,val code:String)
+
 class BridgeConnection(val baseUrl: String, val token: String) {
     override fun toString() = "BridgeConnection($baseUrl, token=redacted)"
 }
@@ -20,10 +22,12 @@ class BridgeConnection(val baseUrl: String, val token: String) {
     val key: String, val id: String, val computerId: String, val provider: String,
     val title: String, val project: String, val capabilities: BridgeCapabilities,
     val preview: String = "", val availability: String = "unknown", val statusDetail: String = "",
+    val model: String? = null, val unread: Boolean = false, val latestSequence: Long = 0,
+    val updatedAt: Double = 0.0, val projectPath: String = "", val archived: Boolean = false,
 ) {
     val providerName: String get() = if (provider == "claude") "Claude" else "Codex"
 }
-@Serializable data class BridgeSnapshot(val computer: BridgeComputer, val sessions: List<BridgeSession>)
+@Serializable data class BridgeSnapshot(val computer: BridgeComputer, val sessions: List<BridgeSession>, val nextCursor: String? = null)
 @Serializable data class BridgeMessage(val id: String, val role: String, val text: String, val timestamp: String? = null, val sequence: Long = 0)
 @Serializable data class BridgeQuestion(
     val text: String, val options: List<String> = emptyList(), val multiSelect: Boolean = false,
@@ -31,11 +35,12 @@ class BridgeConnection(val baseUrl: String, val token: String) {
 )
 @Serializable data class BridgeRequest(
     val id: String, val questions: List<BridgeQuestion>, val state: String,
-    val canResolve: Boolean = false, val replyAsChat: Boolean = false, val expiresAt: Double? = null,
+    val canResolve: Boolean = false, val replyAsChat: Boolean = false, val expiresAt: Double? = null, val kind:String="question",
 )
 @Serializable data class BridgeHistory(
     val messages: List<BridgeMessage>, val questions: List<BridgeRequest> = emptyList(),
     val partial: Boolean = false, val truncated: Boolean = false, val nextBefore: Long? = null,
+    val streamId: String? = null, val activity:String="unknown",
 )
 @Serializable data class BridgeReceipt(
     val status: String, val commandId: String? = null, val deliveryConfirmed: Boolean = false,
@@ -44,13 +49,33 @@ class BridgeConnection(val baseUrl: String, val token: String) {
     val displayText: String get() = when (status) {
         "queued" -> "Queued on your Mac. The desktop chat must be open to continue."
         "sent_to_inbox" -> "Submitted to Claude. Waiting for its reply."
-        "answer_submitted" -> "Answer submitted. Waiting for Claude to continue."
+        "answer_submitted" -> "Answer submitted. Waiting for the assistant to continue."
         "rejected" -> message ?: "The desktop rejected this message."
         else -> "Delivery is uncertain. Check the conversation before sending again."
     }
 }
-@Serializable private data class SendCommand(val text: String, val commandId: String)
+@Serializable private data class SendCommand(val text: String, val commandId: String, val attachments:List<String> = emptyList())
 @Serializable private data class AnswerCommand(val answers: Map<String, List<String>>)
+@Serializable private data class ReadCommand(val sequence: Long)
+@Serializable private data class VisibilityCommand(val hidden: Boolean)
+@Serializable data class TokenMetrics(val input: Double? = null, val output: Double? = null,
+    val cacheRead: Double? = null, val cacheWrite: Double? = null, val reasoning: Double? = null, val total: Double? = null)
+@Serializable data class ContextMetrics(val usedTokens: Double? = null, val windowTokens: Double? = null,
+    val percent: Double? = null, val measurement: String = "unavailable", val windowSource:String="unavailable")
+@Serializable data class CostMetrics(val amount: Double? = null, val currency: String = "USD",
+    val measurement: String = "unavailable", val label: String = "Estimated API-equivalent cost",
+    val minimum:Double?=null,val maximum:Double?=null,val coverage:String="",val pricingVerifiedAt:String?=null)
+@Serializable data class ChatTelemetry(val model: String? = null, val availability: String = "unavailable",
+    val tokens: TokenMetrics = TokenMetrics(), val context: ContextMetrics = ContextMetrics(),
+    val cost: CostMetrics = CostMetrics(), val observedAt: String? = null, val coverage: String = "")
+@Serializable data class UsageWindow(val id: String, val label: String, val usedPercent: Double? = null,
+    val remainingPercent: Double? = null, val resetsAt: String? = null, val windowSeconds: Double? = null)
+@Serializable data class ResetCredit(val id:String, val title:String="Banked reset", val description:String="", val status:String="unknown", val resetType:String="unknown", val expiresAt:String?=null)
+@Serializable data class ResetSummary(val availability:String="unavailable",val availableCount:Int?=null,val credits:List<ResetCredit> = emptyList())
+@Serializable data class UsageAccount(val provider: String, val label: String, val plan: String? = null,
+    val windows: List<UsageWindow> = emptyList(), val source: String = "", val sourceUpdatedAt: String? = null,
+    val stale: Boolean = true, val availability: String = "unavailable", val resets:ResetSummary?=null,val accountBinding:String?=null)
+@Serializable data class UsageSnapshot(val accounts: List<UsageAccount> = emptyList(), val stale: Boolean = true)
 
 object BridgeCodec {
     private val json = Json { ignoreUnknownKeys = true }
@@ -63,7 +88,7 @@ object BridgeCodec {
             .matchEntire(link.trim()) ?: throw IllegalArgumentException("Paste the complete local connection link from your Mac.")
         val octets = match.groupValues[1].split('.').map { it.toInt() }
         require(octets.all { it in 0..255 } && (octets[0] == 10 || octets[0] == 127 ||
-            (octets[0] == 192 && octets[1] == 168) || (octets[0] == 172 && octets[1] in 16..31))) {
+            (octets[0] == 192 && octets[1] == 168) || (octets[0] == 100 && octets[1] in 64..127) || (octets[0] == 172 && octets[1] in 16..31))) {
             "This test build connects only to a private LAN address."
         }
         val port = match.groupValues[2].toInt()
@@ -71,14 +96,49 @@ object BridgeCodec {
         return BridgeConnection("http://${match.groupValues[1]}:$port", match.groupValues[3])
     }
 
+    @Throws(Exception::class)
+    fun pairingAddress(value:String):String {
+        val checked=connection(value.trim().trimEnd('/')+"/#key="+"A".repeat(43))
+        return checked.baseUrl
+    }
+    @Throws(Exception::class)
+    fun pairingScan(value:String):PairingConnection {
+        val match=Regex("^zcoder-pair:(http://[^#]+)#code=([A-Z2-9]{6})$").matchEntire(value.trim())
+            ?: throw IllegalArgumentException("This is not a Z Coder pairing QR.")
+        return PairingConnection(pairingAddress(match.groupValues[1]),match.groupValues[2])
+    }
+
+    @Throws(Exception::class)
+    fun scannedConnection(value: String): String {
+        val normalized = value.trim().replace("/mobile#key=", "/#key=")
+        val checked = connection(normalized)
+        return checked.baseUrl + "/#key=" + checked.token
+    }
+
     @Throws(Exception::class) fun snapshot(value: String): BridgeSnapshot = json.decodeFromString(value)
     @Throws(Exception::class) fun history(value: String): BridgeHistory = json.decodeFromString(value)
     @Throws(Exception::class) fun receipt(value: String): BridgeReceipt = json.decodeFromString(value)
+    @Throws(Exception::class) fun details(value: String): ChatTelemetry = json.decodeFromString(value)
+    @Throws(Exception::class) fun usage(value: String): UsageSnapshot = json.decodeFromString(value)
     fun command(text: String, commandId: String): String = json.encodeToString(SendCommand(text, commandId))
+    fun attachmentCommand(text:String, commandId:String, attachments:List<String>):String = json.encodeToString(SendCommand(text,commandId,attachments))
     fun answer(answers: Map<String, List<String>>): String = json.encodeToString(AnswerCommand(answers))
+    fun read(sequence: Long): String = json.encodeToString(ReadCommand(sequence))
+    fun visibility(hidden: Boolean): String = json.encodeToString(VisibilityCommand(hidden))
     fun error(value: String, status: Int): String = runCatching {
         json.parseToJsonElement(value).jsonObject["error"]?.jsonPrimitive?.content
     }.getOrNull() ?: "The bridge returned HTTP $status."
+    /** Bound both row count and text memory while retaining a contiguous history window. */
+    fun window(messages:List<BridgeMessage>,keepOldest:Boolean):List<BridgeMessage> {
+        var bytes=0L;var count=0
+        val ordered=if(keepOldest) messages else messages.asReversed()
+        for(message in ordered) {
+            val size=message.text.length.toLong()*2
+            if(count>=600 || (count>0 && bytes+size>4*1024*1024)) break
+            bytes+=size;count++
+        }
+        return if(keepOldest) messages.take(count) else messages.takeLast(count)
+    }
     fun search(sessions: List<BridgeSession>, query: String, provider: String): List<BridgeSession> {
         val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         return sessions.filter { session ->

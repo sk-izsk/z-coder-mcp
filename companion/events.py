@@ -1,0 +1,123 @@
+"""Durable, deduplicated events. Reset recovery is observed, never inferred from a timer."""
+from contextlib import closing
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import threading
+import time
+
+
+def stamp(value):
+    try:
+        date = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        return date.timestamp() if date.tzinfo else None
+    except (ValueError, TypeError, AttributeError): return None
+
+
+class EventStore:
+    def __init__(self, directory):
+        self.path = Path(directory) / 'events.sqlite'; self.lock = threading.RLock()
+        with self.db() as db:
+            db.executescript('''CREATE TABLE IF NOT EXISTS events(sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                identity TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, created REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS observations(identity TEXT PRIMARY KEY, value TEXT NOT NULL);''')
+        self.path.chmod(0o600)
+
+    def db(self):
+        return closing(sqlite3.connect(self.path, timeout=10))
+
+    def append(self, identity, kind, payload):
+        with self.lock, self.db() as db:
+            db.execute('INSERT OR IGNORE INTO events(identity,kind,payload,created) VALUES(?,?,?,?)',
+                       (identity, kind, json.dumps(payload), time.time()))
+            db.commit()
+
+    def observe(self, key, value):
+        with self.lock, self.db() as db:
+            old = db.execute('SELECT value FROM observations WHERE identity=?', (key,)).fetchone()
+            db.execute('INSERT OR REPLACE INTO observations VALUES(?,?)', (key, json.dumps(value)))
+            db.commit()
+            return json.loads(old[0]) if old else None
+
+    def page(self, after=None, limit=100):
+        if after is not None and (isinstance(after, bool) or not isinstance(after, int) or after < 0):
+            raise ValueError('Invalid event cursor')
+        with self.db() as db:
+            latest = db.execute('SELECT COALESCE(MAX(sequence),0) FROM events').fetchone()[0]
+            if after is None: return {'events': [], 'cursor': latest, 'hasMore': False}
+            rows = db.execute('SELECT sequence,kind,payload,created FROM events WHERE sequence>? ORDER BY sequence LIMIT ?', (after, limit+1)).fetchall()
+        events = [{**json.loads(r[2]), 'sequence': r[0], 'kind': r[1], 'createdAt': r[3]} for r in rows[:limit]]
+        return {'events': events, 'cursor': events[-1]['sequence'] if events else max(after, latest), 'hasMore': len(rows)>limit}
+
+    def usage(self, snapshot):
+        now = time.time()
+        for account in snapshot.get('accounts', []):
+            if account.get('stale'): continue
+            identity = json.dumps(account.get('accountKey') or [account.get('provider'), account.get('label')], sort_keys=True)
+            base = hashlib.sha256(identity.encode()).hexdigest()[:24]
+            label = account.get('label', account.get('provider', 'Account'))
+            for window in account.get('windows', []):
+                key = f'usage:{base}:{window["id"]}'
+                previous = self.observe(key, window)
+                if not previous: continue
+                used, old_used = window.get('usedPercent'), previous.get('usedPercent')
+                old_reset, new_reset = stamp(previous.get('resetsAt')), stamp(window.get('resetsAt'))
+                # Percent drops can be rolling-window recovery. Say what the provider reported,
+                # not which promotion caused it; a changed deadline alone proves nothing.
+                scheduled = old_reset is not None and old_reset <= now and new_reset is not None and new_reset > old_reset
+                known=isinstance(used,(int,float)) and isinstance(old_used,(int,float))
+                decrease=old_used-used if known else None
+                if scheduled or (decrease is not None and decrease>=5):
+                    kind='usage_reset' if scheduled and decrease is not None and decrease>0 else 'usage_window_updated' if scheduled else 'usage_recovered'
+                    body=f'Provider reports {100-used:g}% remaining.' if isinstance(used,(int,float)) else 'The provider reported a new quota window. Check Usage for details.'
+                    self.append(f'{key}:{kind}:{window.get("resetsAt")}:{used}',kind,
+                        {'title':f'{label} · {window["label"]}','body':body,'provider':account['provider']})
+            resets = account.get('resets') or {}
+            if resets.get('availability') != 'reported': continue
+            current = [r for r in resets.get('credits', []) if r.get('status') == 'available' and (stamp(r.get('expiresAt')) is None or stamp(r['expiresAt'])>now)]
+            previous = self.observe(f'resets:{base}', {'ids': [r['id'] for r in current], 'count': resets.get('availableCount')})
+            # A first observed banked reset is useful information, unlike historical messages.
+            for credit in current:
+                if previous and credit['id'] in previous['ids']: continue
+                self.append(f'reset-available:{base}:{credit["id"]}', 'reset_available',
+                    {'title': f'{label} · reset available', 'body': credit['title'], 'provider': account['provider'], 'creditId': credit['id']})
+            count = resets.get('availableCount')
+            if not current and isinstance(count, int) and count>0 and (not previous or count> (previous.get('count') or 0)):
+                self.append(f'reset-count:{base}:{count}:{datetime.now(timezone.utc).date()}', 'reset_available',
+                    {'title': f'{label} · reset available', 'body': f'{count} banked resets reported. Review in Usage.', 'provider': account['provider']})
+
+
+class EventPump:
+    def __init__(self, app):
+        self.app=app; self.stop_event=threading.Event(); self.thread=None
+    def start(self):
+        self.thread=threading.Thread(target=self.loop,name='zcoder-events',daemon=True);self.thread.start()
+    def close(self):
+        self.stop_event.set()
+        if self.thread: self.thread.join(timeout=2)
+    def loop(self):
+        while not self.stop_event.is_set():
+            try: self.scan(); self.app.push.flush(self.app.events,self.app.pairing)
+            except Exception: pass  # One unavailable transcript must not terminate event collection.
+            self.stop_event.wait(5)
+    def scan(self):
+        from companion.usage_collector import load_usage
+        self.app.events.usage(load_usage(self.app.directory/'account-usage.json'))
+        if not self.app.runtime: return
+        cursor=None
+        while True:
+            rows,cursor=self.app.runtime.catalog.list(before=cursor,limit=200,include_hidden=True)
+            for row in rows:
+                key=row['provider']+':'+row['id']; history=self.app.history(key,limit=1)
+                latest=history['messages'][-1] if history['messages'] else None
+                generation=history.get('streamId')
+                if latest:
+                    previous=self.app.events.observe('message:'+key,{'id':latest['id'],'generation':generation})
+                    if previous and previous.get('generation')==generation and previous['id']!=latest['id'] and latest['role']=='assistant':
+                        self.app.events.append('message:'+key+':'+latest['id'],'message',{'title':row['title'],'body':'New assistant message', 'sessionKey':key,'provider':row['provider']})
+                for question in history.get('questions',[]):
+                    if question.get('canResolve') and question.get('state')=='pending':
+                        self.app.events.append('question:'+key+':'+question['id'],'question',{'title':row['title'],'body':'Needs your answer','sessionKey':key,'provider':row['provider'],'requestId':question['id']})
+            if not cursor: break

@@ -3,6 +3,39 @@ import XCTest
 /// Opt-in integration test. Requires the local bridge and the two enrolled desktop TEST chats.
 /// Open the private connection link in this simulator before running. Never target a work chat.
 final class LiveBridgeTests: XCTestCase {
+    @MainActor func testChatDetailsRetainsSelectedConversation() throws {
+        continueAfterFailure=false
+        let environment=ProcessInfo.processInfo.environment
+        let link=try XCTUnwrap(environment["TEST_RUNNER_ZCODER_TEST_LINK"] ?? environment["ZCODER_TEST_LINK"])
+        let sid=try XCTUnwrap(environment["TEST_RUNNER_ZCODER_TEST_CODEX_SESSION"] ?? environment["ZCODER_TEST_CODEX_SESSION"])
+        let app=XCUIApplication();app.launchEnvironment["ZCODER_UI_TEST_CONNECTION"]=link;app.launchEnvironment["ZCODER_UI_TEST_SESSION"]="codex:"+sid
+        app.terminate();app.launch()
+        XCTAssertTrue(app.buttons["Details"].waitForExistence(timeout:25));app.buttons["Details"].tap()
+        XCTAssertTrue(app.staticTexts["Provider total"].waitForExistence(timeout:10))
+        let attachment=XCTAttachment(screenshot:app.screenshot());attachment.name="real-chat-diagnostics";attachment.lifetime = .keepAlways;add(attachment)
+    }
+
+    @MainActor func testPairingFallbackAndRealUsage() throws {
+        continueAfterFailure=false
+        let environment=ProcessInfo.processInfo.environment
+        let link=try XCTUnwrap(environment["ZCODER_TEST_LINK"] ?? environment["TEST_RUNNER_ZCODER_TEST_LINK"])
+        let app=XCUIApplication();app.launchEnvironment["ZCODER_UI_TEST_CONNECTION"]=link
+        app.terminate();app.launch()
+        let computer=app.descendants(matching:.any).matching(identifier:"connectedComputer").firstMatch
+        XCTAssertTrue(computer.waitForExistence(timeout:25))
+        app.buttons["addComputer"].tap()
+        let toggle=app.switches["Use connection code"]
+        XCTAssertTrue(toggle.waitForExistence(timeout:5));toggle.tap()
+        XCTAssertTrue(app.textFields["pairAddress"].waitForExistence(timeout:5));XCTAssertEqual(app.textFields["pairAddress"].label,"Computer address")
+        XCTAssertTrue(app.textFields["pairCode"].exists);XCTAssertEqual(app.textFields["pairCode"].label,"6-character code")
+        let pairing=XCTAttachment(screenshot:app.screenshot());pairing.name="manual-code-pairing";pairing.lifetime = .keepAlways;add(pairing)
+        app.buttons["Cancel"].firstMatch.tap()
+        app.buttons["Usage"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Weekly window"].firstMatch.waitForExistence(timeout:20))
+        let usage=XCTAttachment(screenshot:app.screenshot());usage.name="real-provider-usage";usage.lifetime = .keepAlways;add(usage)
+        // Do not redeem a reset or send to any conversation during this read-only check.
+    }
+
     @MainActor func testCompactConversationLayout() throws {
         continueAfterFailure=false
         let environment=ProcessInfo.processInfo.environment
@@ -12,7 +45,8 @@ final class LiveBridgeTests: XCTestCase {
         app.terminate();app.launch()
         let computer=app.descendants(matching:.any).matching(identifier:"connectedComputer").firstMatch
         XCTAssertTrue(computer.waitForExistence(timeout:25));computer.tap()
-        let chat=app.staticTexts["chat-claude"]
+        let testID=try XCTUnwrap(environment["ZCODER_TEST_CLAUDE_SESSION"] ?? environment["TEST_RUNNER_ZCODER_TEST_CLAUDE_SESSION"])
+        let chat=app.staticTexts["chat-claude:\(testID)"]
         XCTAssertTrue(chat.waitForExistence(timeout:10));chat.tap()
         let composer=app.descendants(matching:.any).matching(identifier:"messageComposer").firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout:15));composer.tap();composer.typeText("Phone layout check")
@@ -36,7 +70,9 @@ final class LiveBridgeTests: XCTestCase {
             let computer=app.descendants(matching:.any).matching(identifier:"connectedComputer").firstMatch
             XCTAssertTrue(computer.waitForExistence(timeout:25),"Open the private connection link in the test simulator first.")
             computer.tap()
-            let chat=app.staticTexts["chat-\(provider)"]
+            let variable="ZCODER_TEST_\(provider.uppercased())_SESSION"
+            let testID=try XCTUnwrap(environment[variable] ?? environment["TEST_RUNNER_"+variable])
+            let chat=app.staticTexts["chat-\(provider):\(testID)"]
             XCTAssertTrue(chat.waitForExistence(timeout:10));chat.tap()
             let composer=app.descendants(matching:.any).matching(identifier:"messageComposer").firstMatch
             XCTAssertTrue(composer.waitForExistence(timeout:15))

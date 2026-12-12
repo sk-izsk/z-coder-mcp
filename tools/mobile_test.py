@@ -14,7 +14,8 @@ import struct
 import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
-DIRECTORY = ROOT / "reports/prototype"
+from companion.paths import state_directory
+DIRECTORY = state_directory()
 MOBILE = ROOT / "reports/mobile"
 
 
@@ -30,6 +31,9 @@ def stop():
     if not record.exists():
         return
     saved = json.loads(record.read_text())
+    if saved.get("managedByLaunchd"):
+        subprocess.run(["launchctl","bootout",f"gui/{os.getuid()}/com.izsk.zcoder.companion"],capture_output=True)
+        record.unlink(missing_ok=True);return
     command = subprocess.run(["/bin/ps", "-p", str(saved["pid"]), "-o", "command="], capture_output=True, text=True).stdout
     if "prototype.server" in command and str(DIRECTORY) in command:
         os.kill(saved["pid"], signal.SIGTERM)
@@ -42,7 +46,7 @@ def stop():
     record.unlink(missing_ok=True)
 
 
-def start(address, port):
+def start(address, port, enable_discovery=True, protect=(), computer_name=None, vpn_address=None):
     MOBILE.mkdir(parents=True, exist_ok=True, mode=0o700)
     if address is None:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
@@ -51,7 +55,16 @@ def start(address, port):
     if not ipaddress.ip_address(address).is_private:
         raise ValueError("A private LAN address is required.")
     config_path = DIRECTORY / "config.json"
-    config = json.loads(config_path.read_text())
+    from prototype.server import load_config
+    was_new=not config_path.exists()
+    config=load_config(DIRECTORY)
+    if was_new:config["computer"]["name"]=socket.gethostname().split(".")[0]
+    if computer_name:
+        if len(computer_name.strip())>80 or any(ord(c)<32 for c in computer_name):raise ValueError("Use a computer name of 1–80 visible characters.")
+        config["computer"]["name"]=computer_name.strip()
+    config["discoveryEnabled"]=enable_discovery
+    if protect:
+        config["protectedWorkspaces"] = sorted(set(config.get("protectedWorkspaces", [])) | {str(Path(p).resolve()) for p in protect})
     # Follow only explicitly enrolled session identities after a desktop restart.
     for session in config["sessions"]:
         if session["provider"] != "claude":
@@ -65,14 +78,21 @@ def start(address, port):
             except (OSError, ValueError):
                 continue
     private_file(config_path, json.dumps(config, indent=2))
-    stop()
+    managed=(Path.home()/"Library/LaunchAgents/com.izsk.zcoder.companion.plist").exists()
+    if managed:
+        from companion.desktop_agent import install
+        install(address,port,vpn_address)
+        process=None
+    else:
+        stop()
     with (MOBILE / "bridge.log").open("ab") as log:
-        process = subprocess.Popen([sys.executable, "-u", "-m", "prototype.server", "--directory", str(DIRECTORY),
-                                    "--port", str(port), "--lan-address", address], cwd=ROOT,
+        command=[sys.executable,"-u","-m","prototype.server","--directory",str(DIRECTORY),"--port",str(port),"--lan-address",address]
+        if vpn_address:command.extend(["--vpn-address",vpn_address])
+        if not managed: process = subprocess.Popen(command, cwd=ROOT,
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-    private_file(MOBILE / "service.json", json.dumps({"pid": process.pid, "address": address, "port": port}))
+    if not managed: private_file(MOBILE / "service.json", json.dumps({"pid": process.pid, "address": address, "port": port}))
     for _ in range(50):
-        if process.poll() is not None:
+        if process is not None and process.poll() is not None:
             raise RuntimeError("The bridge could not start. Check reports/mobile/bridge.log.")
         try:
             request = urllib.request.Request(f"http://127.0.0.1:{port}/api/sessions", headers={"Authorization": "Bearer " + config["token"]})
@@ -110,12 +130,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("start", "stop"), default="start", nargs="?")
     parser.add_argument("--address")
+    parser.add_argument("--name",help="Display name of this computer")
+    parser.add_argument("--vpn-address",help="Optional Tailscale IPv4 address")
     parser.add_argument("--port", type=int, default=47931)
+    parser.add_argument("--discover", action=argparse.BooleanOptionalAction, default=True, help="Read-only discovery of all locally available provider conversations")
+    parser.add_argument("--protect", action="append", default=[], help="Project path to exclude from remote interaction (history remains readable)")
     args = parser.parse_args()
     if args.action == "stop":
         stop()
     else:
-        start(args.address, args.port)
+        start(args.address, args.port, args.discover, args.protect,args.name,args.vpn_address)
 
 
 if __name__ == "__main__":
