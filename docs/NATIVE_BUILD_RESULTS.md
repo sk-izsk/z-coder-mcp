@@ -1,26 +1,32 @@
-# Native starter validation
+# Native live-client validation
 
-December 12, 2026 (America/Toronto), version 0.1.0 (1).
+December 12, 2026 (America/Toronto), version 0.2.0 (2).
 
 | Check | Result |
 | --- | --- |
-| Python domain/prototype/usage tests | 79 passed |
-| Shared Kotlin JVM tests | 2 passed |
-| Android debug build | Passed; `dist/z-coder-debug.apk`, approximately 12 MB |
-| iOS/iPadOS device build | Passed; shared Kotlin/Native arm64 framework linked into SwiftUI app |
-| Unsigned IPA packaging | Passed; `dist/z-coder-unsigned.ipa`, approximately 757 KB compressed |
-| Apple Silicon iPad simulator | Build, install, launch and initial-screen visual smoke check passed; full interaction tests remain pending |
-| Live mobile conversation sync | Not implemented in native starter |
-| Physical Android/iPad testing | Pending |
-| LiveContainer installation/push | Installation pending; remote push unsupported by LiveContainer |
+| Python domain/prototype/usage/HTTP tests | 82 passed |
+| Shared Kotlin JVM tests | 6 passed |
+| Android debug APK | Passed; 13,445,156 bytes |
+| Unsigned iOS/iPadOS IPA | Passed; 1,650,687 bytes |
+| Native iPad → original Claude chat → native iPad | Passed through the actual text composer; exact assistant marker observed |
+| Native iPad → original Codex chat → native iPad | Passed through the actual text composer; exact assistant marker observed |
+| Compact iPhone conversation/keyboard | Passed; typed a draft without dispatching it |
+| Authenticated APK/IPA downloads | Passed; downloaded bytes match the packaged artifact checksums |
+| Setup QR | Decoded with Apple Vision; payload matches the private setup URL |
+| Native physical Android/iPad and LiveContainer installation | Pending user testing |
+| Push / remote internet access | Not implemented in this build; LiveContainer remote push remains unsupported |
 
-Local build environment: Xcode 27.2, JDK 17, Gradle 9.9.3, Kotlin 2.5.0, Android Gradle Plugin 9.5.3. Dependency versions match the installed Z-Tube reference environment; this does not prove a clean CI runner has those dependencies provisioned. The existing Python CI workflow remains separate from mobile build validation.
+The iPad integration test ran against the two explicitly enrolled, reopened desktop test conversations. Its prompt requested an exact harmless marker and no tools/file changes. Both original desktop assistant replies appeared back in the native app. No unrelated conversation was targeted. The test exposed an input-focus problem in the glass composer; explicit focus, a larger input target and a solid send control resolved it before the passing run.
 
-The APK and IPA are local ignored artifacts, not committed binaries or a signed production release. Both shells clearly label sample data. Usage is unavailable in the native UI until a real telemetry repository is connected. The existing browser prototype remains the live-tested desktop bridge.
+Private evidence is under `reports/mobile/live-native-composer.xcresult`, `compact-layout.xcresult`, and exported screenshots. Logs, real session IDs, connection links, QR data and binary artifacts stay outside Git. Simulator tests seed authentication through a private runner environment and exercise real HTTP, real provider dispatch and the actual native composer; they do not mock the assistant replies. Manual connection entry, physical permissions, physical-device behavior, Keychain availability in LiveContainer, offline/restart races and the complete accessibility/performance matrix still need device validation.
 
-Build checksums:
+Native question answering was previously verified end-to-end in the browser prototype. This native build exposes the same authenticated Claude hook endpoint with explicit choice controls; a fresh native human-choice test is still needed. Codex native form resolution and generic permission approvals remain unavailable.
+
+The Android APK compiles against the same shared wire contracts and running bridge, but has not yet passed a physical-phone UI round trip. The compact layout check uses an iPhone simulator; it is layout evidence for the Apple client, not an Android screenshot or a LiveContainer test.
+
+Local environment: Xcode 27.2, JDK 17, Gradle 9.9.3, Kotlin 2.5.0, Android Gradle Plugin 9.5.3. Dependency versions match the existing local reference toolchain. Python CI is separate from these local native build checks; clean-runner mobile CI remains future work.
 
 ```text
-89ef9785a70c9e51ce303f0027896493cdce9647b822efc259a64a9a7af97926  z-coder-debug.apk
-16d3e25747537d235606549be431f618df9fbddb5071dc7be34213d6d6a315de  z-coder-unsigned.ipa
+13e1fc9863bf37fe30d7f32a8f9263f5b0d854648e234a9774a96074cc45c00c  z-coder-debug.apk
+5274947af8a745fa9ec97879383b1753510743641ce7efc7fd7595185adb9d65  z-coder-unsigned.ipa
 ```

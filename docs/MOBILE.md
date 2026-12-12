@@ -1,8 +1,8 @@
 # Native Android and iPad starter
 
-Two native UIs consume a small Kotlin Multiplatform core: `mobile/androidApp` (Compose), `mobile/iosApp` (SwiftUI), and `mobile/shared` (models, sample repository, search and online-entry rules). Both platform shells start together. `mobile/version.properties` supplies artifact versions to both build scripts.
+Two native UIs consume a small Kotlin Multiplatform core: `mobile/androidApp` (Compose), `mobile/iosApp` (SwiftUI), and `mobile/shared` (wire models/codec, search and connection rules). Both platform shells start together. `mobile/version.properties` supplies artifact versions to both build scripts.
 
-This is a **sample-data preview**, not a mobile client connected to the existing desktop prototype. It has Computers, provider/search filters, conversation preview, reversible sample-chat removal, Chat Details and Usage. Missing usage is shown as Unavailable. Android uses `LazyColumn`; iOS uses `List`/`LazyVStack`. Database pagination and bounded caches remain separate implementation work.
+Version 0.2.0 is a **live local-network client** for the enrolled desktop test chats. Both UIs use the same shared JSON contracts and connection-link validation. Platform transports handle networking and lifecycle; Android encrypts saved connection links with Keystore and iOS uses Keychain with a session-only fallback. It includes computer status, provider/search filters, paged history, text replies, eligible Claude question controls, and persistent local hiding. Chat Details and Usage explicitly keep unconnected metrics Unavailable. See [MOBILE_TEST.md](MOBILE_TEST.md) for installation and current limits.
 
 ## Build
 
@@ -21,8 +21,10 @@ The iPad UI uses an adaptive split view. Remote APNs push is a later native adap
 
 ## Review and next integration
 
-Verify offline/Pair again rows cannot open chats; search spans project/title/preview; Claude/Codex filters apply; removal requires a clear action and is reversible; missing metrics are not shown as zero. Sample visibility is not the production persistent tombstone store.
+Verify offline/Pair again states cannot open/send to chats; search spans project/title/preview; Claude/Codex filters apply; hiding is reversible and persists per device/computer; missing metrics are not shown as zero. The client history window is bounded to 600 messages with explicit 50-message pages. The Python reference still scans a bounded 8 MB transcript; database-backed synchronization and production replay remain later work.
 
-Next: implement the paged wire repository and plug it into both platform screens, preserving the existing Python bridge as the integration reference. Move transient screen state into platform lifecycle-aware state holders as live subscriptions arrive. Extend shared models with versioned wire serialization, sync reducers and repository interfaces, keeping provider-specific records out of UI code. Follow [DELIVERY_PLAN.md](DELIVERY_PLAN.md) for the full sequence.
+Next: physical-device feedback, automatic scoped discovery, and durable database-backed synchronization before remote pairing/relay. Live state is held in Android's lifecycle-aware ViewModel/StateFlow and an observable main-actor iOS store. Refresh stops in the background; mutations are never automatically retried. Follow [DELIVERY_PLAN.md](DELIVERY_PLAN.md) for the full sequence.
+
+For opt-in simulator integration checks, first build the shared simulator framework, boot the chosen simulator and start the local bridge. `python3 -m tools.native_ui_test --simulator UUID` sends harmless markers through the native composer to the two enrolled TEST conversations and checks the original desktop replies. `--layout-only` types a draft without sending. Private credentials are passed through the test runner's environment, not source code or app assets. The DEBUG-only app launch hook is omitted in Release builds; test artifacts/logs stay ignored under `reports/mobile/`.
 
 The reference Android toolchain uses AGP's legacy Kotlin/DSL compatibility switches. Migrate those to built-in Kotlin/new DSL before upgrading to AGP 10; current local compilation is verified, clean-runner/mobile CI remains to be established. Test and artifact evidence is recorded in [NATIVE_BUILD_RESULTS.md](NATIVE_BUILD_RESULTS.md).

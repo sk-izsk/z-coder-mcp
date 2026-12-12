@@ -1,5 +1,13 @@
 # Android product and interaction design
 
+## Current native direction — December 12
+
+The user's latest preference is messaging-oriented glass styling with AMOLED-friendly dark mode. Reference modern messaging conventions and [Telegram's iOS glass update](https://telegram.org/blog/new-design-ai-summaries), with [Apple's custom-glass guidance](https://developer.apple.com/documentation/swiftui/applying-liquid-glass-to-custom-views). Z-Tube informed platform/build patterns and glass implementation details; its media layouts are not the chat layout reference.
+
+Use glass primarily for navigation, connection panels, filters and the floating composer. Keep long messages and code on readable, mostly solid surfaces. Dark appearance uses a true-black page with near-black incoming bubbles and subdued blue outgoing bubbles; avoid animated bright wallpapers and stacked blur on each message. Android uses limited backdrop blur in chrome and translucent surfaces. iPad uses native Liquid Glass where supported and material/opaque fallbacks where needed; transparency and motion accessibility settings take priority.
+
+The native iPad composer and compact iPhone conversation/keyboard have been exercised against real enrolled history. A focus issue in the glass composer was fixed with an explicit focus binding and a larger input target. The send control is solid rather than nesting another glass effect inside the composer. Physical Android/iPad contrast, font scaling, screen-reader and performance checks remain to be completed with device feedback.
+
 ## Design brief
 
 Purpose: let a developer away from the desk understand what needs attention and respond to the right coding session with confidence.

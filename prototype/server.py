@@ -16,6 +16,7 @@ import stat
 import subprocess
 import threading
 import uuid
+from urllib.parse import urlsplit, parse_qs
 
 from tools.codex_queue_test import execute
 from prototype.questions import extract_questions
@@ -30,7 +31,7 @@ class Problem(Exception):
         self.status, self.message = status, message
 
 
-def read_messages(session):
+def read_messages(session, before=None, limit=200):
     path = Path(session["transcript"])
     if not path.exists():
         raise Problem(503, "The conversation file is unavailable. Keep the desktop chat open.")
@@ -87,13 +88,16 @@ def read_messages(session):
             else:
                 text = text.removeprefix("Another Claude session sent a message:\n").split(
                     "\n\nThis came from another Claude session", 1)[0]
-        items.append({"id": str(message.get("id") or data.get("uuid") or f"line-{index}"),
-                      "role": role, "text": text, "timestamp": data.get("timestamp")})
+        items.append({"id": str(message.get("id") or data.get("uuid") or "line") + f":{index}",
+                      "role": role, "text": text, "timestamp": data.get("timestamp"), "sequence": index})
     if not identity:
         raise Problem(409, "The conversation identity no longer matches. Reconnect the test session.")
-    return {"messages": items[-200:], "questions": extract_questions(session["provider"], observed_rows, session["id"]),
+    eligible = [item for item in items if before is None or item["sequence"] < before]
+    page = eligible[-limit:]
+    more = len(eligible) > len(page)
+    return {"messages": page, "questions": extract_questions(session["provider"], observed_rows, session["id"]),
             "partial": partial or bool(raw and not raw.endswith(b"\n")),
-            "truncated": len(items) > 200}
+            "truncated": more, "nextBefore": page[0]["sequence"] if more and page else None}
 
 
 def claude_send(session, text):
@@ -130,9 +134,9 @@ class App:
         self.busy = set()
         self.bridge = QuestionBridge(self.directory)
 
-    def history(self, key):
+    def history(self, key, before=None, limit=200):
         session = self.session(key)
-        history = read_messages(session)
+        history = read_messages(session, before, limit)
         if session["provider"] == "claude":
             active = self.bridge.pending(session["id"])
             if active:
@@ -158,15 +162,33 @@ class App:
         return self.sessions[key]
 
     def list_sessions(self):
-        return {"computer": self.config["computer"], "sessions": [
-            {"key": key, "id": s["id"], "provider": s["provider"], "title": s["title"],
+        sessions = []
+        for key, s in self.sessions.items():
+            active = True
+            if s["provider"] == "claude":
+                try:
+                    metadata = json.loads(Path(s["registry"]).read_text())
+                    active = metadata.get("sessionId") == s["id"] and metadata.get("cwd") == s["workspace"]
+                    if active:
+                        os.kill(metadata["pid"], 0)
+                except (OSError, ValueError, KeyError, TypeError):
+                    active = False
+            try:
+                recent = read_messages(s, limit=1)["messages"]
+                preview = recent[-1]["text"][:200] if recent else ""
+            except Problem:
+                preview = "History currently unavailable"
+            sessions.append({"key": key, "id": s["id"], "provider": s["provider"], "title": s["title"],
              "project": Path(s["workspace"]).name, "computerId": self.config["computer"]["id"],
-             "capabilities": {"readMessages": True, "sendMessage": True,
+             "preview": preview,
+             "availability": "available" if active else "desktop_closed",
+             "statusDetail": ("Keep this desktop chat open to receive replies." if active else "Reopen this Claude test chat on the Mac to send messages."),
+             "capabilities": {"readMessages": True, "sendMessage": active,
                               "observeQuestions": True,
                               "resolveStructuredQuestion": s["provider"] == "claude" and bool(s.get("questionHookEnabled")),
                               "answerApproval": False},
-             "experimental": s["provider"] == "claude"}
-            for key, s in self.sessions.items()]}
+             "experimental": s["provider"] == "claude"})
+        return {"computer": self.config["computer"], "sessions": sessions}
 
     def send(self, key, body):
         session = self.session(key)
@@ -203,8 +225,8 @@ class App:
         try:
             # Verify the configured transcript identity before any dispatch.
             history = read_messages(session)
-            if session["provider"] == "claude" and any(q["state"] == "pending" for q in history["questions"]):
-                raise Problem(409, "Claude is waiting for a native question answer. Answer it in Claude Desktop before sending another message.")
+            if session["provider"] == "claude" and (self.bridge.pending(session["id"]) or any(q["state"] == "pending" for q in history["questions"])):
+                raise Problem(409, "Claude is waiting for a question answer. Use its available answer form before sending another message.")
             if session["provider"] == "codex":
                 experiment = {"threadId": session["id"], "marker": command_id,
                               "command": [session["binary"], "queue", "--thread", session["id"], "--message", text]}
@@ -269,25 +291,45 @@ def handler(app, allowed_hosts):
             origin = self.headers.get("Origin")
             if origin and origin != "http://" + host:
                 raise Problem(403, "Cross-site requests are refused.")
-            if self.path in ("/", "/app.js", "/style.css") and self.command == "GET":
+            parsed = urlsplit(self.path)
+            path = parsed.path
+            if path in ("/", "/app.js", "/style.css", "/mobile", "/mobile.js") and self.command == "GET" and not parsed.query:
                 file = {"/": ("index.html", "text/html; charset=utf-8"),
                         "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-                        "/style.css": ("style.css", "text/css; charset=utf-8")}[self.path]
+                        "/style.css": ("style.css", "text/css; charset=utf-8"),
+                        "/mobile": ("mobile.html", "text/html; charset=utf-8"),
+                        "/mobile.js": ("mobile.js", "text/javascript; charset=utf-8")}[path]
                 return self.respond(200, (WEB / file[0]).read_bytes(), file[1])
             supplied = self.headers.get("Authorization", "")
             if not hmac.compare_digest(supplied.encode(), ("Bearer " + app.config["token"]).encode()):
                 raise Problem(401, "Reconnect this browser using your Mac's connection link.")
-            if self.path == "/api/sessions" and self.command == "GET":
+            if path == "/api/sessions" and self.command == "GET" and not parsed.query:
                 return self.respond(200, app.list_sessions())
-            parts = self.path.split("/")
+            if path in ("/api/downloads/android", "/api/downloads/ipad") and self.command == "GET" and not parsed.query:
+                name = "z-coder-debug.apk" if path.endswith("android") else "z-coder-unsigned.ipa"
+                artifact = WEB.parent.parent / "dist" / name
+                if not artifact.is_file():
+                    raise Problem(404, "This test build has not been packaged yet.")
+                return self.respond(200, artifact.read_bytes(), "application/octet-stream")
+            parts = path.split("/")
             if (len(parts) == 7 and parts[1:3] == ["api", "sessions"] and parts[4] == "questions"
-                    and parts[6] == "answer" and self.command == "POST"):
+                    and parts[6] == "answer" and self.command == "POST" and not parsed.query):
                 return self.respond(202, app.answer_question(parts[3], parts[5], self.body()))
             if len(parts) == 5 and parts[1:3] == ["api", "sessions"] and parts[4] == "messages":
                 key = parts[3]
                 if self.command == "GET":
-                    return self.respond(200, app.history(key))
-                if self.command == "POST":
+                    query = parse_qs(parsed.query, keep_blank_values=True)
+                    if set(query) - {"before", "limit"} or any(len(v) != 1 for v in query.values()):
+                        raise Problem(400, "Invalid history cursor.")
+                    try:
+                        before = int(query["before"][0]) if "before" in query else None
+                        limit = int(query.get("limit", ["200"])[0])
+                        if not 1 <= limit <= 200 or (before is not None and not 0 <= before < 2 ** 63):
+                            raise ValueError()
+                    except ValueError:
+                        raise Problem(400, "Invalid history cursor.")
+                    return self.respond(200, app.history(key, before, limit))
+                if self.command == "POST" and not parsed.query:
                     return self.respond(202, app.send(key, self.body()))
             raise Problem(404, "Not found.")
 

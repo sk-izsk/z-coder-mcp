@@ -2,7 +2,7 @@
 
 Keep working in the official Codex and Claude Code desktop apps. Follow their local sessions, receive requests, and respond from Android or iPad.
 
-**Status: working browser prototype plus native Android/iPad starter.** Desktop chat replies and a human-selected answer to Claude's native multiple-choice question have passed live tests in the browser prototype. The native apps currently use labeled sample data. Live mobile sync, Codex native form resolution, permission approvals, internet access, and background notifications remain future work.
+**Status: live Android/iPad local-network test build.** Native iPad UI automation has sent messages into both original desktop test chats and observed their replies. The Android APK and unsigned iPad IPA connect to the same bridge with real paged history, text replies and eligible Claude question controls. Physical-device validation, automatic discovery, production pairing, Codex native form resolution, permission approvals, internet access and background notifications remain future work.
 
 Updated December 12, 2026, using the user's America/Toronto date.
 
@@ -11,6 +11,7 @@ Updated December 12, 2026, using the user's America/Toronto date.
 | [Current product plan](docs/PRODUCT_PLAN.md) | Multi-computer Android/iPad requirements, pairing, presence, notifications, media, and delivery milestones |
 | [Ordered delivery plan](docs/DELIVERY_PLAN.md) | Start-to-finish steps, chat removal, large histories, chat diagnostics and account usage |
 | [Native mobile starter](docs/MOBILE.md) | Android/iPad source layout and APK/unsigned IPA build commands |
+| [Test on your phone or iPad](docs/MOBILE_TEST.md) | Private setup QR, authenticated APK/IPA downloads, installation and live-chat checks |
 | [Implementation plan](docs/PLAN.md) | Scope, architecture, technology choices, notification delivery, milestones, risks, and estimates |
 | [Desktop feasibility tests](docs/FEASIBILITY.md) | Evidence gathered, unresolved integration contracts, and exact go/no-go experiments |
 | [Android design](docs/DESIGN.md) | Skill-informed interaction design, wireframes, themes, accessibility, and validation criteria |
@@ -20,7 +21,7 @@ Updated December 12, 2026, using the user's America/Toronto date.
 | [Run and test the prototype](docs/PROTOTYPE.md) | Working local browser app, phone connection, scope, and validation |
 | [Claude question bridge](docs/QUESTION_BRIDGE.md) | Verified UI selection → native tool result → Claude continuation |
 
-Immediate next step: review the native sample-data shell, then connect paged live repositories to both platforms. The full question/approval feasibility gate remains open.
+Immediate next step: install the 0.2.0 native build and test the two enrolled conversations on physical devices. The full question/approval feasibility gate remains open.
 
 The multi-computer foundation has started in `companion/`: transport-independent presence states, online-only chat-entry rules, computer-scoped chat identities, project/title/description search, and SQLite-backed per-device read cursors. These are tested domain components, not deployed heartbeat, pairing, or notification services. The current product plan defines the next implementation milestones.
 
