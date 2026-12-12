@@ -4,6 +4,7 @@ __pycache__/
 .venv/
 .env
 .env.*
+.claude/settings.local.json
 !.env.example
 node_modules/
 reports/

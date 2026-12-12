@@ -2,7 +2,7 @@
 
 Keep working in the official Codex and Claude Code desktop apps. Follow their local sessions, receive requests, and respond from one Android app.
 
-**Status: working browser prototype connects to both desktop test chats.** Message submission and reply display have passed live browser tests. The native Android app, structured questions, permission approvals, internet access, and background notifications are future work.
+**Status: working browser prototype connects to both desktop test chats.** Chat replies and a human-selected answer to Claude's native multiple-choice question have passed live tests. Native Android, Codex native form resolution, permission approvals, internet access, and background notifications remain future work.
 
 Prepared December 11, 2026, using the user's America/Toronto date.
 
@@ -15,6 +15,7 @@ Prepared December 11, 2026, using the user's America/Toronto date.
 | [Development and current findings](docs/DEVELOPMENT.md) | Run the diagnostic/probe, tests, and see observed desktop integration results |
 | [Live test results](docs/LIVE_RESULTS.md) | Verified message delivery to both original desktop conversations and the remaining limits |
 | [Run and test the prototype](docs/PROTOTYPE.md) | Working local browser app, phone connection, scope, and validation |
+| [Claude question bridge](docs/QUESTION_BRIDGE.md) | Verified UI selection → native tool result → Claude continuation |
 
 Immediate next step: try the browser prototype with the two test conversations. Investment in a native Android build follows that feedback. The full question/approval feasibility gate remains open.
 

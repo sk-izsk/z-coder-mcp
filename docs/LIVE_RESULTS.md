@@ -13,6 +13,7 @@ The user opened a new local Code conversation in each official desktop app in th
 | Match transcript session identity and inbound/outbound marker | Passed | Passed |
 | Generate/detect a native multiple-choice question | Passed: async question tool | Passed: AskUserQuestion |
 | Reply to the native question through ordinary chat | Choice acknowledged by agent; native card resolution unverified | Did not resolve pending AskUserQuestion |
+| Answer native question through hooked prototype UI | Not implemented | Passed: human chose Dark; native tool result and continuation verified |
 | Resolve tool approval prompts | Not tested | Peer messages cannot grant approval; other route needed |
 | Phone notification delivery | Not implemented | Not implemented |
 | Remote operation over mobile data | Not tested | Not tested |
@@ -28,6 +29,8 @@ The companion then sent “System default” as a normal chat reply to each. Cod
 Claude remained paused at the original `AskUserQuestion` call; its transcript had no matching tool result. Posting the answer to its peer inbox did not satisfy that callback. This is the first demonstrated interaction limit of the prototype. A proper question-response adapter is needed, such as a supported hook integrated before the question is issued. Plain peer messages must not be treated as tool answers or permission approval.
 
 The prototype now displays extracted question text/options. Claude's question is labeled as requiring a desktop answer; Codex allows ordinary chat below while explaining that its option card is not synchronized. It does not expose a fabricated native-answer button. The Claude test chat may still be waiting for its desktop selection; no real-work chat was blocked by this experiment.
+
+**Follow-up passed:** a scoped question hook was subsequently installed. In a fresh enrolled Claude Desktop session, the human selected Dark using the prototype's radio buttons and submitted it. Claude received the native tool result and replied `QUESTION_BRIDGE_SELECTED:Dark`. Hooked questions now have working answer controls. See [question bridge details](QUESTION_BRIDGE.md).
 
 Codex ran a new completed turn in the same persistent desktop thread after an external queue submission, without requesting `--resume`. The desktop's own thread reader and an independent read of its local conversation file both showed the marker. The desktop reader was used only to validate the experiment; it is not assumed to be available to an external Android companion.
 

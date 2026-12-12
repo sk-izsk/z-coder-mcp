@@ -19,6 +19,7 @@ import uuid
 
 from tools.codex_queue_test import execute
 from prototype.questions import extract_questions
+from prototype.question_bridge import QuestionBridge
 
 WEB = Path(__file__).parent / "web"
 MAX_HISTORY = 8 * 1024 * 1024
@@ -127,6 +128,29 @@ class App:
         self.sessions = {s["provider"] + ":" + s["id"]: s for s in config["sessions"]}
         self.lock = threading.Lock()
         self.busy = set()
+        self.bridge = QuestionBridge(self.directory)
+
+    def history(self, key):
+        session = self.session(key)
+        history = read_messages(session)
+        if session["provider"] == "claude":
+            active = self.bridge.pending(session["id"])
+            if active:
+                history["questions"] = active
+        return history
+
+    def answer_question(self, key, request_id, body):
+        session = self.session(key)
+        if session["provider"] != "claude":
+            raise Problem(409, "Native question responses are not connected for this provider.")
+        try:
+            return self.bridge.answer(session["id"], request_id, body.get("answers"))
+        except (FileNotFoundError, ProcessLookupError):
+            raise Problem(409, "This question is no longer active.")
+        except FileExistsError:
+            raise Problem(409, "An answer was already submitted.")
+        except ValueError as error:
+            raise Problem(400, str(error))
 
     def session(self, key):
         if key not in self.sessions:
@@ -138,7 +162,9 @@ class App:
             {"key": key, "id": s["id"], "provider": s["provider"], "title": s["title"],
              "project": Path(s["workspace"]).name, "computerId": self.config["computer"]["id"],
              "capabilities": {"readMessages": True, "sendMessage": True,
-                              "observeQuestions": True, "resolveStructuredQuestion": False, "answerApproval": False},
+                              "observeQuestions": True,
+                              "resolveStructuredQuestion": s["provider"] == "claude" and bool(s.get("questionHookEnabled")),
+                              "answerApproval": False},
              "experimental": s["provider"] == "claude"}
             for key, s in self.sessions.items()]}
 
@@ -254,10 +280,13 @@ def handler(app, allowed_hosts):
             if self.path == "/api/sessions" and self.command == "GET":
                 return self.respond(200, app.list_sessions())
             parts = self.path.split("/")
+            if (len(parts) == 7 and parts[1:3] == ["api", "sessions"] and parts[4] == "questions"
+                    and parts[6] == "answer" and self.command == "POST"):
+                return self.respond(202, app.answer_question(parts[3], parts[5], self.body()))
             if len(parts) == 5 and parts[1:3] == ["api", "sessions"] and parts[4] == "messages":
                 key = parts[3]
                 if self.command == "GET":
-                    return self.respond(200, read_messages(app.session(key)))
+                    return self.respond(200, app.history(key))
                 if self.command == "POST":
                     return self.respond(202, app.send(key, self.body()))
             raise Problem(404, "Not found.")
