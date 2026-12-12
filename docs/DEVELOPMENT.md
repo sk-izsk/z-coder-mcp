@@ -64,3 +64,30 @@ GitHub Actions is configured to run these tests on pushes to `dev` and pull requ
 2. Check the documented Claude cross-session/input surface and its desktop-specific restrictions. Distinguish peer messages from normal user turns and permission decisions.
 3. If a suitable route exists, test it against an explicitly selected disposable session and capture the evidence required by [FEASIBILITY.md](FEASIBILITY.md).
 4. Record blocked capabilities and revise scope if the original desktop requirement cannot be met. An independently launched replacement session will not pass the gate.
+
+## Queue delivery experiment
+
+Further research found an official `codex queue` command in both the installed global and bundled CLI help. It can enqueue text for an existing UUID. Upstream source includes an external-queue watcher, so a queue may provide follow-up input even when the desktop owner exposes no connection socket. This is a candidate, not a completed live delivery test. The source inspected is upstream `main`, which is not established to exactly match the bundled alpha runtime.
+
+The CLI may start or connect to an auxiliary App Server for queue storage. Without `--resume`, the experiment does not request loading the target thread in that server. We must verify that the original desktop owner consumes the queued input and continues the same conversation. Enqueue success alone is insufficient, and queueing does not resolve questions or tool approval callbacks.
+
+Sources: [official queue reference](https://learn.chatgpt.com/docs/developer-commands#codex-queue), [CLI queue implementation](https://github.com/openai/codex/blob/main/codex-rs/tui/src/session_queue_commands.rs), [external queue watcher](https://github.com/openai/codex/blob/main/codex-rs/ext/queue/src/service.rs).
+
+The runnable experiment defaults to preview:
+
+```sh
+python3 -m tools.codex_queue_test --thread DISPOSABLE_CHAT_UUID \
+  --binary /absolute/path/to/bundled/codex
+```
+
+Once the disposable desktop chat is explicitly selected, add `--execute`. It sends a fixed harmless prompt asking for a unique marker with no tool use. A private attempt file records intent before dispatch and prevents blind retry after a timeout. Verify both the queued user message and assistant marker in the original desktop conversation. The marker is also recorded in the local receipt file. An uncertain outcome remains uncertain; do not delete a receipt and resubmit before reconciling.
+
+The local receipt is not a provider idempotency guarantee. No queue submission has been executed against an actual desktop chat yet.
+
+## Claude route assessment
+
+The official cross-session documentation confirms that peer messages cannot approve tool use. It also describes script access to the session inbox, subject to inbound controls, and notes limitations for held messages in Desktop. Thus the observed peer sockets are a potential input route, not a complete remote-control API. [Cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging)
+
+Claude's Channels API documents two-way messages and tool permission relay through an MCP server. Custom-channel testing requires an interactive startup opt-in; the development flag is ignored in print/SDK mode. The reviewed Desktop page does not establish how to enable that opt-in in a desktop-owned session. Do not infer support from installing an ordinary MCP server. [Channels reference](https://code.claude.com/docs/en/channels-reference)
+
+Next user setup: open a disposable Code conversation in each official app titled `Z Coder Test`, ask for `READY` without tools, and identify those chats. Real project conversations stay outside this experiment.

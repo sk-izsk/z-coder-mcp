@@ -33,7 +33,7 @@ Claude hooks document permission decisions and answering `AskUserQuestion` with 
 
 | Existing session | History | Live activity | Questions | Approvals | General follow-up |
 | --- | --- | --- | --- | --- | --- |
-| Codex desktop | App Server candidate | Same-owner connection untested | Routing/ownership untested | Routing/ownership untested | Same-owner submission untested |
+| Codex desktop | App Server candidate | Same-owner connection untested | Routing/ownership untested | Routing/ownership untested | Official queue candidate; desktop delivery untested |
 | Claude Desktop Code | Transcript/event access untested | Hooks candidate | Hooks candidate; desktop behavior untested | Hooks candidate; coverage and races untested | No verified independent input path |
 | Codex terminal | Separate future compatibility test | Untested here | Untested here | Untested here | Untested here |
 | Claude terminal | Separate future compatibility test | Hooks documented; untested here | Untested here | Untested here | Running-session input path untested |
@@ -51,6 +51,8 @@ Create a disposable workspace with one harmless fixture file and one test sessio
 Deliverable: a small machine-readable inventory with sanitized identifiers, plus a compatibility table that names the tested versions and surface. Record setup changes and how to undo them.
 
 ## Experiment 1: Codex attachment
+
+Also test the official CLI queue as a narrower input-only route; see [the runnable queue experiment](DEVELOPMENT.md#queue-delivery-experiment). That route might work without a shared control socket, but cannot by itself prove observation or approval support.
 
 1. Start a session normally in the official desktop application.
 2. Locate the actual owner and a supported way for a second client to connect. Use the installed protocol schema/version and perform its documented initialization.
