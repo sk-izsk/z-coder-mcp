@@ -16,6 +16,24 @@ class ConnectionState(str, Enum):
     REVOKED = "revoked"
 
 
+class PairingCodeState(str, Enum):
+    ACTIVE = "active"
+    EXPIRING = "expiring"
+    EXPIRED = "expired"
+    USED = "used"
+
+
+def pairing_code_state(seconds_remaining, consumed=False):
+    """QR challenge lifetime never changes computer availability or trust."""
+    if consumed:
+        return PairingCodeState.USED
+    if seconds_remaining <= 0:
+        return PairingCodeState.EXPIRED
+    if seconds_remaining <= 30:
+        return PairingCodeState.EXPIRING
+    return PairingCodeState.ACTIVE
+
+
 @dataclass(frozen=True)
 class Presence:
     trusted: bool = True

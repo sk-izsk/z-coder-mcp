@@ -47,6 +47,26 @@ Reconnect uses capped exponential backoff with jitter and network-change hints. 
 
 ## Chat list and conversation
 
+### Distinguishing QR expiry, offline status, and expired pairing
+
+These use different icons, titles, recovery actions, and semantic states, not just different colors. A QR is a temporary enrollment challenge; pairing is a persisted trust relationship; presence is whether the computer is reachable.
+
+| Situation | Visual treatment and exact wording | Primary action | Meaning |
+| --- | --- | --- | --- |
+| QR valid | Crisp QR; neutral countdown “QR expires in 04:32” | Scan QR | New device can pair |
+| QR about to expire | QR retained; amber clock badge; “QR expires in 00:30” | Generate new QR | Challenge has little time left; computer status is unchanged |
+| QR expired | Replace scan area with clock icon and “QR expired”; remove scannable code | Generate new QR | Old challenge is invalid; existing paired devices remain connected |
+| QR already used | Checkmark and “Device added”; QR removed | Done | Single-use challenge consumed successfully |
+| Mac offline | Gray computer icon/status dot; “Mac offline”; “Last seen 5 minutes ago” | Connection details | Keep trust; retry network automatically; block chat entry |
+| Reconnecting | Amber connection/progress icon; “Reconnecting to Mac…” | Connection details | Network recovery in progress; no QR forced |
+| Pairing expired/revoked | Key/device-trust icon; “Pair again” plus reason | Scan new QR | Authentication relationship is no longer valid; network retries cannot fix trust |
+
+Show the computer's own status above the pairing panel: an expired QR can coexist with a green Online label. If the Mac is offline, generation of a fresh host QR is unavailable until its companion is reachable. Do not show a camera as the primary cure for an offline Mac. QR expiry does not emit a “computer disconnected” notification. Announce countdown milestones accessibly without reading every second aloud; respect reduced motion.
+
+These are design specifications, not rendered mobile screens yet. `PairingCodeState` and `ConnectionState` are separate foundation types, with tests proving that one does not imply the other.
+
+## Conversation details
+
 Each computer's conversation list has search and All / Claude / Codex filters, plus optional Unread and Needs you filters. Search title, project name/path label, and description; multiple words can match across these fields. Use local indexed metadata for instant results, with paginated history search later.
 
 Rows show provider icon/name, project, chat title/short description, last public message, timestamp, activity state, unread dot/count, and an attention marker for a pending question. No expensive AI-generated summary on every update: use provider titles, user labels, and existing previews first. Project grouping can retain worktree identity without splitting one repository into unrelated projects.

@@ -4,9 +4,23 @@ import unittest
 from companion.domain import (ChatSummary, ConnectionState as State, Presence, PresenceTransitions,
                               SessionKey, can_open_chat, connection_state, search_chats)
 from companion.read_cursors import ReadCursors
+from companion.domain import PairingCodeState, pairing_code_state
 
 
 class CompanionDomainTests(unittest.TestCase):
+    def test_qr_expiry_does_not_make_a_connected_computer_offline(self):
+        self.assertEqual(pairing_code_state(0), PairingCodeState.EXPIRED)
+        self.assertEqual(connection_state(Presence(connected=True, last_heartbeat=100), 110), State.ONLINE)
+
+    def test_offline_computer_does_not_imply_pairing_expired(self):
+        self.assertEqual(connection_state(Presence(last_heartbeat=100), 300), State.OFFLINE)
+        self.assertEqual(pairing_code_state(200), PairingCodeState.ACTIVE)
+
+    def test_qr_countdown_and_consumption_are_distinct(self):
+        self.assertEqual(pairing_code_state(30), PairingCodeState.EXPIRING)
+        self.assertEqual(pairing_code_state(31), PairingCodeState.ACTIVE)
+        self.assertEqual(pairing_code_state(-1, consumed=True), PairingCodeState.USED)
+
     def test_live_connection_requires_recent_heartbeat(self):
         self.assertEqual(connection_state(Presence(connected=True, last_heartbeat=100), 110), State.ONLINE)
         self.assertEqual(connection_state(Presence(connected=True, last_heartbeat=100), 145), State.RECONNECTING)
