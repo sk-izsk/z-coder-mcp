@@ -1,12 +1,12 @@
 # Review brief for Claude
 
-Use the prompt below with the four Markdown documents in this project.
+Use this prompt with the current plans, integration evidence and native starter in this project.
 
 ---
 
-Review this proposal critically before any full application build. Read `README.md`, `docs/PLAN.md`, `docs/FEASIBILITY.md`, and `docs/DESIGN.md`.
+Review the current implementation and remaining plan critically. Read `README.md`, `docs/PRODUCT_PLAN.md`, `docs/DELIVERY_PLAN.md`, `docs/MOBILE.md`, `docs/NATIVE_BUILD_RESULTS.md`, `docs/LIVE_RESULTS.md`, `docs/QUESTION_BRIDGE.md`, and `docs/DESIGN.md`. Older `docs/PLAN.md` and `docs/FEASIBILITY.md` preserve earlier investigation; they do not supersede the current product scope.
 
-The user primarily uses the official Codex desktop application and the Code section of Claude Desktop. They want an Android app that automatically shows those existing local sessions, reports progress, sends notifications, answers questions/approvals, and supports follow-up chat in the same session. They do not want to adopt a replacement coding environment or launch all sessions through a third-party platform.
+The user primarily uses the official Codex desktop application and the Code section of Claude Desktop. They want Android and iPad apps that show existing local sessions across multiple computers, report progress, send notifications, answer questions/approvals, and support follow-up chat in the same session. They do not want to adopt a replacement coding environment or launch all sessions through a third-party platform. The browser prototype has verified both original-desktop text round trips and a human-selected Claude native-question answer. Native shells compile but currently use labeled sample data.
 
 Separate documented support, version-specific evidence, untested assumptions, and unavailable capabilities. Check current primary documentation and, where necessary, public source. Do not claim an SDK or first-party mobile feature automatically permits an independent client to control an already-running desktop session.
 
@@ -19,7 +19,10 @@ Prioritize these questions:
 5. Are device pairing, request identity, stale approvals, host sleep, Android background delivery, and notification privacy handled adequately?
 6. Does the Android design make the right session and action clear, support large text and TalkBack, and avoid alert fatigue?
 7. Are the native Android and local-service choices proportionate for a personal tool? Are estimates conditional enough on the integration findings?
+8. Does the account usage design distinguish subscription windows from chat context, tokens and API-equivalent estimates? Are unknown/stale values, compaction, cumulative counters, cache overlap and account identity across computers handled correctly? SessionWatcher MCP exposes account limits, not all chat diagnostics.
+9. Do chat visibility tombstones survive discovery/resync, and are removal, cache clearing, project unenrollment and original-provider deletion distinct operations?
+10. Are cursor pagination, virtualization, stable scroll anchors and bounded caches sufficient for the proposed 10,000-chat/100,000-message tests? Does shared Kotlin logic preserve native Android/iPad behavior without premature framework complexity?
 
 Deliver a prioritized review with blockers first. For every feasibility claim, provide a source or a concrete experiment. Identify any less complex design that preserves the user's actual desktop workflow. Do not substitute a service-owned-session demo for existing-session support.
 
-Conclude with one of: proceed to feasibility experiments; revise the experiments; original scope currently blocked. Suggest edits to the plan. Do not begin a full build, change provider settings, or run tests against real work sessions during the review.
+Conclude with the next milestone that is justified by evidence, any blocked capabilities and concrete changes to the plan. Do not change provider settings, send messages to existing work chats, or run interaction tests against real work sessions during this read-only review. LiveContainer remote push is unsupported and must not be presented as merely untested.

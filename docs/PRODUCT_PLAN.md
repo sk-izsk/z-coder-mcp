@@ -2,6 +2,8 @@
 
 This is the current product direction, incorporating the user's December 12 requirements. Earlier documents record the proof-of-concept investigation; this document supersedes their single-computer scope.
 
+The ordered implementation checklist, including large histories, removal and account/chat telemetry, is in [DELIVERY_PLAN.md](DELIVERY_PLAN.md). The native Android and iPad starter and build instructions are in [MOBILE.md](MOBILE.md).
+
 ## Product and proven starting point
 
 Think of a messaging app whose contacts are coding sessions on your computers. Computers → conversations → chat is the primary flow. Each computer owns its projects, files, accounts, tools, and permissions. Connecting a phone does not move code execution to a cloud platform.
@@ -76,6 +78,14 @@ Read markers are per client device and chat, updated only while the conversation
 Conversation supports text, emoji through the system keyboard, multiline drafts, copy, readable code blocks, and expandable activity. Distinguish Submitting, Queued, Provider accepted, and Outcome unknown. Never auto-repeat ambiguous instructions. Use authoritative events for Working/Typing; file changes can provide “Activity detected” but cannot prove the LLM is typing. If an adapter cannot observe typing reliably, omit the indicator or show Working. Never animate a false typing indicator after a disconnect.
 
 For native questions, show real choices, multi-select where supported, free text only where supported, and Submit answer. Preserve selections during new events; do not reorder controls beneath a finger. Expired/already-answered prompts become inert with an explanation. Map every answer to the exact native callback, session, turn, and schema version. Codex's native callback remains a separate integration gate. Permission approvals have their own operation/scope review and must not be inferred from a chat “yes.”
+
+## Removal, scale and diagnostics
+
+Support reversible local removal/archive and bulk selection without deleting original desktop conversations. Persist per-device visibility tombstones so resync does not immediately restore removed rows. Clear downloaded history separately from hiding a conversation; unenroll a project separately from removing its visible rows. Provider-side deletion requires a distinct supported action and explicit scope. Removing a chat does not cancel its running work.
+
+Chat Details shows provider/model/project/computer identity, current context occupancy when available, input/output/cache token breakdown, API-equivalent cost estimate with its basis, supported actions and sync/telemetry freshness. A separate Usage screen shows account-level Claude/Codex windows and reset times. Unknown, stale, partial and estimated values must be labeled; subscription limits, current context and accumulated token usage are distinct measurements. See [delivery plan telemetry rules](DELIVERY_PLAN.md#chat-details-what-each-conversation-shows).
+
+Virtualized native rendering must be combined with indexed cursor pagination and bounded caches, including chat message history. Stable identities, scroll anchoring during streaming, canceled obsolete searches and bounded Markdown/media rendering are required before large-history acceptance. Benchmark synthetic 10,000-chat lists and a 100,000-message chat on real devices; merely declaring a lazy list is insufficient.
 
 ## Media and attachments
 

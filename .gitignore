@@ -13,3 +13,9 @@ experiments/local/
 local.properties
 *.keystore
 *.jks
+**/build/
+**/.build-tools/
+dist/
+.kotlin/
+*.xcuserstate
+xcuserdata/
