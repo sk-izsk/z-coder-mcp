@@ -1,12 +1,12 @@
 # Native live-client validation
 
-December 12, 2026 (America/Toronto), version 0.2.0 (2).
+December 12, 2026 (America/Toronto), version 0.2.1 (3).
 
 | Check | Result |
 | --- | --- |
 | Python domain/prototype/usage/HTTP tests | 82 passed |
 | Shared Kotlin JVM tests | 6 passed |
-| Android debug APK | Passed; 13,445,156 bytes |
+| Android debug APK | Passed; 13,334,559 bytes |
 | Unsigned iOS/iPadOS IPA | Passed; 1,650,687 bytes |
 | Native iPad → original Claude chat → native iPad | Passed through the actual text composer; exact assistant marker observed |
 | Native iPad → original Codex chat → native iPad | Passed through the actual text composer; exact assistant marker observed |
@@ -27,6 +27,12 @@ The Android APK compiles against the same shared wire contracts and running brid
 Local environment: Xcode 27.2, JDK 17, Gradle 9.9.3, Kotlin 2.5.0, Android Gradle Plugin 9.5.3. Dependency versions match the existing local reference toolchain. Python CI is separate from these local native build checks; clean-runner mobile CI remains future work.
 
 ```text
-13e1fc9863bf37fe30d7f32a8f9263f5b0d854648e234a9774a96074cc45c00c  z-coder-debug.apk
-5274947af8a745fa9ec97879383b1753510743641ce7efc7fd7595185adb9d65  z-coder-unsigned.ipa
+53af5af37dbdf155e8219f57cee65b0d079f28d947a57594362dd85e2c9acf15  z-coder-debug.apk
+926eb86e117fe1ec29197f1ed4c6bba945c4de412ad577123dce1a62c25f590c  z-coder-unsigned.ipa
 ```
+
+## Physical phone choice test and contrast correction
+
+The user confirmed seeing live replies on the phone. In the subsequent native-choice test, the enrolled Claude conversation produced an eligible Blue/Green/Orange form. The human selected Orange; Claude's original AskUserQuestion tool result recorded that exact answer and the assistant continued with `MOBILE_CLAUDE_SELECTED:Orange`. This verifies the native answer path, rather than an ordinary text acknowledgement. The Codex test conversation reported that a native question tool was unavailable; its structured-choice capability remains blocked.
+
+The phone screenshot exposed black question text on a dark custom panel. Android 0.2.1 establishes the theme's content color at the root Surface and inside each custom panel, and explicitly colors question titles/options. The APK compiled and its authenticated download checksum matches. Physical visual confirmation of the corrected colors remains pending; this patch does not add QR scanning. The matching iPad artifact carries version 0.2.1 without an iOS UI change.

@@ -53,7 +53,10 @@ class MainActivity : ComponentActivity() {
                 primaryContainer = Color(0xFF10223E), onPrimaryContainer = Color(0xFFDCE8FF),
                 onSurfaceVariant = Color(0xFFB6BDC9), outline = Color(0xFF444B58),
             ) else lightColorScheme(primary = Color(0xFF2859C5), background = Color(0xFFF5F7FC), surface = Color.White)) {
-                LiveApp(incomingLink, { incomingLink = null })
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background,
+                    contentColor = MaterialTheme.colorScheme.onSurface) {
+                    LiveApp(incomingLink, { incomingLink = null })
+                }
             }
         }
     }
@@ -61,8 +64,10 @@ class MainActivity : ComponentActivity() {
 
 @Composable private fun GlassPanel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val c = MaterialTheme.colorScheme
-    Column(modifier.clip(RoundedCornerShape(24.dp)).background(Brush.verticalGradient(listOf(c.surface.copy(alpha=.94f), c.surfaceContainer.copy(alpha=.82f))))
-        .border(1.dp,c.outline.copy(alpha=.24f),RoundedCornerShape(24.dp)).padding(18.dp), verticalArrangement=Arrangement.spacedBy(10.dp), content=content)
+    CompositionLocalProvider(LocalContentColor provides c.onSurface) {
+        Column(modifier.clip(RoundedCornerShape(24.dp)).background(Brush.verticalGradient(listOf(c.surface.copy(alpha=.94f), c.surfaceContainer.copy(alpha=.82f))))
+            .border(1.dp,c.outline.copy(alpha=.24f),RoundedCornerShape(24.dp)).padding(18.dp), verticalArrangement=Arrangement.spacedBy(10.dp), content=content)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -203,16 +208,17 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable private fun QuestionPanel(request:BridgeRequest,busy:Boolean,submit:(Map<String,List<String>>)->Unit) {
+    val c=MaterialTheme.colorScheme
     var selections by remember(request.id) {mutableStateOf(emptyMap<String,List<String>>())}
     GlassPanel(Modifier.fillMaxWidth()) {
-        Text("Needs your answer",style=MaterialTheme.typography.titleMedium)
-        request.questions.forEach {question -> Text(question.text);question.options.forEach {option -> val selected=selections[question.text].orEmpty().contains(option)
+        Text("Needs your answer",style=MaterialTheme.typography.titleMedium,color=c.onSurface)
+        request.questions.forEach {question -> Text(question.text,color=c.onSurface);question.options.forEach {option -> val selected=selections[question.text].orEmpty().contains(option)
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled=request.canResolve && !busy) {val old=selections[question.text].orEmpty();selections=selections+(question.text to if(question.multiSelect) (if(selected) old-option else old+option) else listOf(option))}.padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
                 if(question.multiSelect) Checkbox(selected,null,enabled=request.canResolve && !busy) else RadioButton(selected,null,enabled=request.canResolve && !busy)
-                Text(option,Modifier.padding(start=8.dp))
+                Text(option,Modifier.padding(start=8.dp),color=if(request.canResolve) c.onSurface else c.onSurfaceVariant)
             }
         } }
         if(request.canResolve) Button(onClick={submit(selections)},enabled=!busy && request.questions.all {selections[it.text].orEmpty().isNotEmpty()}) {Text("Submit answer")}
-        else Text("Answer this native form in the desktop app.",style=MaterialTheme.typography.bodySmall)
+        else Text("Answer this native form in the desktop app.",style=MaterialTheme.typography.bodySmall,color=c.onSurfaceVariant)
     }
 }
