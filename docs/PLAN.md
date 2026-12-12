@@ -1,5 +1,7 @@
 # Implementation plan
 
+**December 12 update:** local text delivery and reply observation passed in both existing desktop test sessions. At the user's request, a small Python/browser prototype was built before the proposed production stack. Its actual composer sent messages to both desktop apps and displayed their replies. See [prototype scope and test instructions](PROTOTYPE.md). The user deferred the remote-network choice and confirmed Google Play services on the phone. Computer identity is retained from the start for future multi-computer support.
+
 ## 1. Product outcome and current verdict
 
 The user normally works in the official Codex and Claude Code desktop applications. The product should automatically collect connected coding sessions into one Android app, organized by project, so the user can leave the desk, follow progress, answer questions, review approvals, and continue conversations. The official desktop applications remain the place where the user starts and manages work.

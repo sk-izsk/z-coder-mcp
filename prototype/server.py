@@ -1,0 +1,312 @@
+"""Dependency-free prototype for explicitly enrolled desktop test sessions."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import socket
+import stat
+import subprocess
+import threading
+import uuid
+
+from tools.codex_queue_test import execute
+
+WEB = Path(__file__).parent / "web"
+MAX_HISTORY = 8 * 1024 * 1024
+
+
+class Problem(Exception):
+    def __init__(self, status, message):
+        self.status, self.message = status, message
+
+
+def read_messages(session):
+    path = Path(session["transcript"])
+    if not path.exists():
+        raise Problem(503, "The conversation file is unavailable. Keep the desktop chat open.")
+    if path.stat().st_size > MAX_HISTORY:
+        raise Problem(413, "This prototype supports test conversations up to 8 MB.")
+    # Discard an unfinished JSONL record while the provider is still writing it.
+    raw = path.read_bytes()
+    lines = raw.split(b"\n")[:-1]
+    items = []
+    identity = False
+    partial = False
+    for index, line in enumerate(lines):
+        try:
+            data = json.loads(line)
+        except (ValueError, UnicodeError):
+            partial = True
+            continue
+        if not isinstance(data, dict):
+            continue
+        if session["provider"] == "codex":
+            if data.get("type") == "session_meta":
+                identity = data.get("payload", {}).get("id") == session["id"]
+            if data.get("type") != "response_item":
+                continue
+            message = data.get("payload", {})
+            if message.get("type") != "message":
+                continue
+            role = message.get("role")
+            parts = message.get("content", [])
+            text = "\n".join(p.get("text", "") for p in parts
+                             if isinstance(p, dict) and p.get("type") in ("input_text", "output_text"))
+        else:
+            if data.get("sessionId") == session["id"]:
+                identity = True
+            if data.get("type") not in ("user", "assistant") or data.get("sessionId") != session["id"]:
+                continue
+            message = data.get("message", {})
+            role = message.get("role", data["type"])
+            parts = message.get("content", [])
+            text = parts if isinstance(parts, str) else "\n".join(
+                p.get("text", "") for p in parts if isinstance(p, dict) and p.get("type") == "text"
+                and not p.get("text", "").startswith("<system-reminder>"))
+            peer_message = text.startswith("Another Claude session sent a message:")
+            if (data.get("isMeta") and not peer_message) or (role == "user" and text.startswith("<system-reminder>")):
+                continue
+        if role not in ("user", "assistant") or not text.strip():
+            continue
+        if session["provider"] == "claude" and role == "user" and text.startswith("Another Claude session sent a message:"):
+            wrapped = re.search(r"<cross-session-message\b[^>]*>\s*([\s\S]*?)\s*</cross-session-message>", text)
+            if wrapped:
+                text = wrapped[1]
+            else:
+                text = text.removeprefix("Another Claude session sent a message:\n").split(
+                    "\n\nThis came from another Claude session", 1)[0]
+        items.append({"id": str(message.get("id") or data.get("uuid") or f"line-{index}"),
+                      "role": role, "text": text, "timestamp": data.get("timestamp")})
+    if not identity:
+        raise Problem(409, "The conversation identity no longer matches. Reconnect the test session.")
+    return {"messages": items[-200:], "partial": partial or bool(raw and not raw.endswith(b"\n")),
+            "truncated": len(items) > 200}
+
+
+def claude_send(session, text):
+    metadata = json.loads(Path(session["registry"]).read_text())
+    if metadata.get("sessionId") != session["id"] or metadata.get("cwd") != session["workspace"]:
+        raise Problem(409, "Claude session changed. Reconnect it before sending.")
+    if metadata.get("entrypoint") != "claude-desktop" or metadata.get("peerProtocol") != 1:
+        raise Problem(409, "This Claude session does not support the tested connection.")
+    pid = metadata["pid"]
+    # PID reuse must not redirect a message to a different conversation.
+    start = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(pid)],
+                           capture_output=True, text=True, timeout=3,
+                           env={**os.environ, "TZ": "UTC"})
+    if start.returncode or " ".join(start.stdout.split()) != " ".join(metadata.get("procStart", "").split()):
+        raise Problem(409, "Claude restarted. Reconnect the desktop chat.")
+    target = Path(metadata["messagingSocketPath"])
+    if target.is_symlink() or not stat.S_ISSOCK(target.stat().st_mode) or target.stat().st_uid != os.getuid():
+        raise Problem(409, "Claude inbox is unavailable.")
+    # The prototype sends plain peer text, never approval decisions or permission changes.
+    payload = {"type": "user", "message": {"role": "user", "content": text},
+               "priority": "next", "msgV": 1, "msg_id": "cc-msg-" + uuid.uuid4().hex}
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(5)
+        client.connect(str(target))
+        client.sendall(json.dumps(payload).encode() + b"\n")
+    return {"status": "sent_to_inbox", "deliveryConfirmed": False}
+
+
+class App:
+    def __init__(self, config, directory):
+        self.config, self.directory = config, Path(directory)
+        self.sessions = {s["provider"] + ":" + s["id"]: s for s in config["sessions"]}
+        self.lock = threading.Lock()
+        self.busy = set()
+
+    def session(self, key):
+        if key not in self.sessions:
+            raise Problem(404, "Session not connected to this prototype.")
+        return self.sessions[key]
+
+    def list_sessions(self):
+        return {"computer": self.config["computer"], "sessions": [
+            {"key": key, "id": s["id"], "provider": s["provider"], "title": s["title"],
+             "project": Path(s["workspace"]).name, "computerId": self.config["computer"]["id"],
+             "capabilities": {"readMessages": True, "sendMessage": True, "answerApproval": False},
+             "experimental": s["provider"] == "claude"}
+            for key, s in self.sessions.items()]}
+
+    def send(self, key, body):
+        session = self.session(key)
+        text, command_id = body.get("text"), body.get("commandId")
+        if not isinstance(text, str) or not text.strip() or len(text) > 8000:
+            raise Problem(400, "Enter a message of 1–8,000 characters.")
+        try:
+            command_id = str(uuid.UUID(command_id))
+        except (ValueError, TypeError, AttributeError):
+            raise Problem(400, "A valid command ID is required.")
+        digest = hashlib.sha256(json.dumps([key, text]).encode()).hexdigest()
+        receipt = self.directory / "commands" / (command_id + ".json")
+        receipt.parent.mkdir(exist_ok=True, mode=0o700)
+        with self.lock:
+            if receipt.exists():
+                previous = json.loads(receipt.read_text())
+                if previous["digest"] != digest:
+                    raise Problem(409, "This command ID belongs to a different message.")
+                return previous
+            if key in self.busy:
+                raise Problem(409, "A message is already being submitted to this session.")
+            self.busy.add(key)
+            record = {"commandId": command_id, "sessionKey": key, "digest": digest,
+                      "status": "unknown", "deliveryConfirmed": False}
+            try:
+                with receipt.open("x") as handle:
+                    os.chmod(receipt, 0o600)
+                    json.dump(record, handle)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            except Exception:
+                self.busy.remove(key)
+                raise
+        try:
+            # Verify the configured transcript identity before any dispatch.
+            read_messages(session)
+            if session["provider"] == "codex":
+                experiment = {"threadId": session["id"], "marker": command_id,
+                              "command": [session["binary"], "queue", "--thread", session["id"], "--message", text]}
+                result = execute(experiment, self.directory / "commands" / (command_id + "-provider.json"))
+            else:
+                result = claude_send(session, text)
+            record.update(status=result["status"], deliveryConfirmed=False)
+        except Problem as error:
+            record.update(status="rejected", message=error.message)
+        except Exception:
+            record.update(status="unknown", message="Delivery could not be confirmed. Check the conversation before sending again.")
+        finally:
+            temporary = receipt.with_suffix(".tmp")
+            try:
+                temporary.write_text(json.dumps(record))
+                os.chmod(temporary, 0o600)
+                temporary.replace(receipt)
+            finally:
+                with self.lock:
+                    self.busy.remove(key)
+        return record
+
+
+def handler(app, allowed_hosts):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass  # No chat bodies, credentials, or request paths in logs.
+
+        def respond(self, status, data, content_type="application/json"):
+            encoded = json.dumps(data).encode() if content_type == "application/json" else data
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(encoded)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def body(self):
+            if self.headers.get("Transfer-Encoding"):
+                raise Problem(400, "Unsupported transfer encoding.")
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                raise Problem(400, "Invalid request length.")
+            if not 0 < length <= 40000:
+                raise Problem(413, "Request is too large or empty.")
+            try:
+                data = json.loads(self.rfile.read(length))
+            except (ValueError, UnicodeError):
+                raise Problem(400, "Invalid JSON.")
+            if not isinstance(data, dict):
+                raise Problem(400, "Expected a JSON object.")
+            return data
+
+        def route(self):
+            host = self.headers.get("Host", "")
+            if host not in allowed_hosts:
+                raise Problem(403, "Unknown host.")
+            origin = self.headers.get("Origin")
+            if origin and origin != "http://" + host:
+                raise Problem(403, "Cross-site requests are refused.")
+            if self.path in ("/", "/app.js", "/style.css") and self.command == "GET":
+                file = {"/": ("index.html", "text/html; charset=utf-8"),
+                        "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+                        "/style.css": ("style.css", "text/css; charset=utf-8")}[self.path]
+                return self.respond(200, (WEB / file[0]).read_bytes(), file[1])
+            supplied = self.headers.get("Authorization", "")
+            if not hmac.compare_digest(supplied.encode(), ("Bearer " + app.config["token"]).encode()):
+                raise Problem(401, "Reconnect this browser using your Mac's connection link.")
+            if self.path == "/api/sessions" and self.command == "GET":
+                return self.respond(200, app.list_sessions())
+            parts = self.path.split("/")
+            if len(parts) == 5 and parts[1:3] == ["api", "sessions"] and parts[4] == "messages":
+                key = parts[3]
+                if self.command == "GET":
+                    return self.respond(200, read_messages(app.session(key)))
+                if self.command == "POST":
+                    return self.respond(202, app.send(key, self.body()))
+            raise Problem(404, "Not found.")
+
+        def do_GET(self):
+            try:
+                self.route()
+            except Problem as error:
+                self.respond(error.status, {"error": error.message})
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except Exception:
+                self.respond(503, {"error": "The desktop connection is unavailable. Try again."})
+
+        do_POST = do_GET
+
+    return Handler
+
+
+def load_config(directory):
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    file = directory / "config.json"
+    if not file.exists():
+        data = {"computer": {"id": str(uuid.uuid4()), "name": "My Mac"},
+                "token": secrets.token_urlsafe(32), "sessions": []}
+        with file.open("x") as handle:
+            os.chmod(file, 0o600)
+            json.dump(data, handle, indent=2)
+    return json.loads(file.read_text())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--directory", type=Path, default=Path("reports/prototype"))
+    parser.add_argument("--port", type=int, default=47931)
+    parser.add_argument("--lan-address", help="Optional private IPv4 address for same-Wi-Fi testing; never port-forward this prototype")
+    args = parser.parse_args()
+    config = load_config(args.directory)
+    hosts = {f"localhost:{args.port}", f"127.0.0.1:{args.port}"}
+    if args.lan_address:
+        address = ipaddress.ip_address(args.lan_address)
+        if address.version != 4 or not address.is_private or address.is_loopback:
+            parser.error("Use this Mac's private LAN IPv4 address.")
+        hosts.add(f"{address}:{args.port}")
+    server = ThreadingHTTPServer(("0.0.0.0" if args.lan_address else "127.0.0.1", args.port),
+                                 handler(App(config, args.directory), hosts))
+    server.timeout = 10
+    print(f"Prototype ready at http://127.0.0.1:{args.port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

@@ -33,8 +33,8 @@ Claude hooks document permission decisions and answering `AskUserQuestion` with 
 
 | Existing session | History | Live activity | Questions | Approvals | General follow-up |
 | --- | --- | --- | --- | --- | --- |
-| Codex desktop | App Server candidate | Same-owner connection untested | Routing/ownership untested | Routing/ownership untested | Official queue candidate; desktop delivery untested |
-| Claude Desktop Code | Transcript/event access untested | Hooks candidate | Hooks candidate; desktop behavior untested | Hooks candidate; coverage and races untested | No verified independent input path |
+| Codex desktop | Selected local transcript observed | Event subscription untested | Routing/ownership untested | Routing/ownership untested | Official queue delivered marker in existing idle desktop session |
+| Claude Desktop Code | Selected local transcript observed | Hooks candidate | Hooks candidate; desktop behavior untested | Hooks candidate; coverage and races untested | Experimental peer input delivered marker in existing idle desktop session |
 | Codex terminal | Separate future compatibility test | Untested here | Untested here | Untested here | Untested here |
 | Claude terminal | Separate future compatibility test | Hooks documented; untested here | Untested here | Untested here | Running-session input path untested |
 
@@ -119,4 +119,4 @@ Spend roughly 3–5 working days on the first investigation across both apps, ch
 
 Accessibility automation can sometimes manipulate desktop controls, but focus changes, hidden windows, locked sessions, and app updates make it a poor default for approvals and unattended replies. Evaluate it only as an explicit fallback with separate reliability expectations.
 
-The initial live inventory has now been executed; see [current findings and runnable tools](DEVELOPMENT.md). Existing-session observation/input experiments have not passed yet. The deliverable of this phase is a decision supported by evidence, not a visually convincing mock application.
+The initial inventory and local text input/reply experiments have now passed for the selected desktop-created test sessions; see [live results and limits](LIVE_RESULTS.md). Question/approval and reliability experiments remain open. The deliverable of this phase is a decision supported by evidence, not a visually convincing mock application.

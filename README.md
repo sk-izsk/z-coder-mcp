@@ -2,7 +2,7 @@
 
 Keep working in the official Codex and Claude Code desktop apps. Follow their local sessions, receive requests, and respond from one Android app.
 
-**Status: desktop feasibility tooling implemented; Android app not built yet.** Independent control of existing desktop sessions remains unproven. That is the first engineering milestone, not an assumption.
+**Status: working browser prototype connects to both desktop test chats.** Message submission and reply display have passed live browser tests. The native Android app, structured questions, permission approvals, internet access, and background notifications are future work.
 
 Prepared December 11, 2026, using the user's America/Toronto date.
 
@@ -13,8 +13,10 @@ Prepared December 11, 2026, using the user's America/Toronto date.
 | [Android design](docs/DESIGN.md) | Skill-informed interaction design, wireframes, themes, accessibility, and validation criteria |
 | [Claude review brief](docs/CLAUDE_REVIEW.md) | A ready-to-use prompt for a second review |
 | [Development and current findings](docs/DEVELOPMENT.md) | Run the diagnostic/probe, tests, and see observed desktop integration results |
+| [Live test results](docs/LIVE_RESULTS.md) | Verified message delivery to both original desktop conversations and the remaining limits |
+| [Run and test the prototype](docs/PROTOTYPE.md) | Working local browser app, phone connection, scope, and validation |
 
-Recommended next engineering task: run the desktop feasibility experiments against disposable sessions before building the Android application. Start with Claude Desktop's message input path and Codex Desktop's actual session owner; these can block the core requirement.
+Immediate next step: try the browser prototype with the two test conversations. Investment in a native Android build follows that feedback. The full question/approval feasibility gate remains open.
 
 The proposal assumes macOS first, one user, one computer, Android, and local coding sessions. Terminal support is secondary. Cloud sessions and general ChatGPT/Claude chats require separate integrations.
 

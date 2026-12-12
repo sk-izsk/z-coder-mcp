@@ -1,5 +1,7 @@
 # Development: desktop feasibility milestone
 
+**Update December 12:** the prepared queue experiment delivered its marker in the original Codex desktop conversation. A Claude peer-inbox experiment also delivered a marker and received the exact assistant reply. Both were independently checked against the selected local transcripts. See [live test results](LIVE_RESULTS.md); earlier “untested” observations below describe the investigation before this run.
+
 The first code milestone implements repeatable inventory and a bounded Codex protocol probe. It does not yet implement session synchronization, replies, notifications, or the Android UI. These tools are Python standard-library experiments; they do not change the proposed TypeScript service/Kotlin app architecture.
 
 ## Run locally
