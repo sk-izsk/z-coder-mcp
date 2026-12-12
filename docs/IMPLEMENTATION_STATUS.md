@@ -1,8 +1,10 @@
-# Implementation status — 0.3.0 device-test release
+# Implementation status — 0.3.1 device-test release
 
 December 12, 2026, America/Toronto. This ledger distinguishes source implementation, observed tests and remaining deployment/provider work.
 
 ## Delivered in this pass
+
+- Version 0.3.1 adds an animated three-dot working bubble, foreground/reduced-motion adaptation, bottom-of-conversation anchoring for long replies, and return-to-latest controls while reading older messages.
 
 - Restart-safe SQLite discovery/indexing of locally available Codex and Claude main conversations; partial records, rewrite detection, FTS, stable cursor paging and private-reasoning filtering.
 - Original-session routing with transcript/runtime identity checks, dynamic moved/missing-source handling and protected-workspace enforcement.

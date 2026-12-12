@@ -1,4 +1,4 @@
-# Test Android and iPad 0.3.0
+# Test Android and iPad 0.3.1
 
 The private setup URL is in `reports/mobile/setup-url.txt`. Open that link on the computer or phone to download the APK or unsigned IPA. The companion must remain running; its setup webpage does not need to stay open. This Mac now runs it as a login agent. The installed runtime, private state and logs live under `~/Library/Application Support/ZCoder/`; the private setup URL file stays in this checkout's `reports/mobile/`.
 

@@ -1,6 +1,16 @@
 package com.izsk.zcoder
 
 import android.os.Bundle
+import android.animation.ValueAnimator
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.lifecycle.compose.currentStateAsState
+import kotlinx.coroutines.flow.first
+import kotlin.math.sin
+import kotlin.math.PI
 import androidx.activity.result.contract.ActivityResultContracts
 import android.Manifest
 import android.os.Build
@@ -222,16 +232,28 @@ class MainActivity : ComponentActivity() {
     val files=model.filesFor(chat.key)
     val listState=rememberLazyListState();var followLatest by remember(chat.key) {mutableStateOf(true)}
     val currentMessages by rememberUpdatedState(state.messages)
+    val working=state.online && state.historyError==null && !state.viewingEarlier && !state.hasNewer && state.history?.activity=="working" && state.history?.questions?.none {it.state=="pending"}!=false
+    val dragged by listState.interactionSource.collectIsDraggedAsState()
+    val viewport by remember {derivedStateOf {listState.layoutInfo.viewportSize}}
+    LaunchedEffect(dragged) {if(dragged) followLatest=false}
+    LaunchedEffect(listState,chat.key) {
+        snapshotFlow {!listState.isScrollInProgress && !listState.canScrollForward && listState.layoutInfo.totalItemsCount>0}
+            .distinctUntilChanged().collect {atBottom->if(atBottom) followLatest=true}
+    }
     LaunchedEffect(listState,chat.key) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { visible -> currentMessages.find { it.id==visible.key }?.sequence }.maxOrNull() }
             .distinctUntilChanged().debounce(250).collect { sequence -> if(sequence!=null) model.markRead(sequence) }
     }
-    LaunchedEffect(listState.isScrollInProgress) {if(listState.isScrollInProgress) followLatest=listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index==listState.layoutInfo.totalItemsCount-1}
-    LaunchedEffect(state.messages.lastOrNull()?.id,state.history?.questions?.lastOrNull()?.id) {
-        if(followLatest && state.messages.isNotEmpty()) listState.scrollToItem(state.messages.size+(state.history?.questions?.size ?: 0)+(if(state.history?.partial==true) 1 else 0)+(if(state.historyError!=null) 1 else 0))
+    LaunchedEffect(chat.key,state.messages.lastOrNull(),state.history?.questions,working,state.historyError,viewport,followLatest,state.loadingHistory) {
+        if(followLatest && !state.loadingHistory && !state.viewingEarlier && !state.hasNewer) {
+            val count=2+state.messages.size+(state.history?.questions?.size ?: 0)+(if(working) 1 else 0)+(if(state.history?.partial==true) 1 else 0)+(if(state.historyError!=null) 1 else 0)
+            snapshotFlow {listState.layoutInfo.totalItemsCount}.first {it==count}
+            withFrameNanos { }
+            // A bottom anchor also exposes the END of an unusually tall message.
+            listState.scrollToItem(count-1)
+        }
     }
     Column(Modifier.fillMaxSize().imePadding()) {
-        if(state.history?.activity=="working") Text("${chat.providerName} is working…",Modifier.padding(horizontal=20.dp),color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.labelMedium)
         LazyColumn(Modifier.weight(1f),state=listState,contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             item {if(state.nextBefore!=null) TextButton(onClick={followLatest=false;model.older()}) {Text("Load earlier messages")};if(state.loadingHistory) CircularProgressIndicator(Modifier.size(24.dp))}
             if(state.history?.partial==true) item {Text("Some transcript data is incomplete or still syncing.",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
@@ -247,7 +269,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
             state.history?.questions?.forEach {request -> item(key="question:${request.id}") {QuestionPanel(request,state.sending) {model.answer(request.id,it)}}}
+            if(working) item(key="typing") {TypingBubble(chat.providerName)}
             state.historyError?.let {item {Text(it,color=MaterialTheme.colorScheme.error)}}
+            item(key="conversationBottom") {Spacer(Modifier.height(1.dp))}
         }
         files.forEach {file->Row(Modifier.padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically) {
             Text("${file.name} · ${if(file.status=="uploading") "${(file.progress*100).toInt()}%" else file.status}",Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -260,7 +284,7 @@ class MainActivity : ComponentActivity() {
             Text("Delivery is uncertain. Check the Mac conversation before sending again.",style=MaterialTheme.typography.bodySmall)
             TextButton(onClick=model::acknowledgeUncertain) {Text("I checked the chat")}
         }
-        if(state.viewingEarlier || state.hasNewer) TextButton(onClick={followLatest=true;model.latest()}) {Text("Go to latest messages")}
+        if(!followLatest || state.viewingEarlier || state.hasNewer) TextButton(onClick={followLatest=true;model.latest()}) {Text("Go to latest messages")}
         val blocked=state.history?.questions?.any {it.state=="pending"}==true
         if(!chat.capabilities.sendMessage || blocked) Text(if(blocked) "Answer the pending question before sending another message." else chat.statusDetail,Modifier.padding(16.dp),style=MaterialTheme.typography.bodySmall)
         else Row(Modifier.padding(12.dp).clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.surface.copy(alpha=.95f)).border(1.dp,MaterialTheme.colorScheme.outline.copy(alpha=.25f),RoundedCornerShape(28.dp)).padding(8.dp),verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -268,6 +292,26 @@ class MainActivity : ComponentActivity() {
             TextButton(onClick={picker.launch(arrayOf("*/*"))},enabled=!state.sending) {Text("Attach")}
             OutlinedTextField(draft,model::draft,placeholder={Text("Message ${chat.providerName}")},modifier=Modifier.weight(1f),maxLines=5,shape=RoundedCornerShape(22.dp))
             Button(onClick=model::send,enabled=(draft.isNotBlank() || files.isNotEmpty()) && files.all {it.status=="ready"} && draft.length<=8000 && !state.sending && !uncertain && state.historyError==null,shape=CircleShape,contentPadding=PaddingValues(14.dp)) {Text(if(state.sending) "…" else "Send")}
+        }
+    }
+}
+
+@Composable private fun TypingBubble(provider:String) {
+    val foreground=LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.STARTED)
+    val animate=remember(foreground) {foreground && ValueAnimator.areAnimatorsEnabled()}
+    val phase=if(animate) rememberInfiniteTransition(label="Typing dots").animateFloat(
+        initialValue=0f,targetValue=1f,animationSpec=infiniteRepeatable(tween(1200,easing=LinearEasing)),label="Dot wave") else remember {mutableFloatStateOf(0f)}
+    Column(verticalArrangement=Arrangement.spacedBy(5.dp),modifier=Modifier.clearAndSetSemantics {contentDescription="$provider is working"}) {
+        Text(provider,style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.clip(RoundedCornerShape(20.dp,20.dp,20.dp,6.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal=18.dp,vertical=12.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+            repeat(3) {index->
+                Box(Modifier.height(18.dp).width(8.dp),contentAlignment=Alignment.Center) {
+                    Box(Modifier.size(8.dp).graphicsLayer {
+                        val lift=if(animate) sin((phase.value-index*0.15f)*2*PI).toFloat().coerceAtLeast(0f) else 0f
+                        translationY=-4.dp.toPx()*lift;alpha=0.55f+0.45f*lift
+                    }.background(MaterialTheme.colorScheme.onSurfaceVariant,CircleShape))
+                }
+            }
         }
     }
 }

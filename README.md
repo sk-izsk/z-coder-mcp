@@ -2,7 +2,7 @@
 
 Keep working in the official Codex and Claude Code desktop apps. Follow their local sessions, receive requests, and respond from Android or iPad.
 
-**Status: 0.3.0 Android/iPad device-test build.** The local companion now discovers past conversations, manages multiple computer profiles, pairs with QR or an address plus six-character code, pages/searches history, preserves drafts, transfers file references, displays real quota/context/token data, and supports eligible human question/approval flows. Original desktop text round trips and a physical Android Claude choice were verified previously. Current native UI checks cover pairing, real usage and chat diagnostics.
+**Status: 0.3.1 Android/iPad device-test build.** Chats now open at their newest content, with a return-to-latest control and an RCS-style three-dot activity bubble that respects reduced motion. The local companion now discovers past conversations, manages multiple computer profiles, pairs with QR or an address plus six-character code, pages/searches history, preserves drafts, transfers file references, displays real quota/context/token data, and supports eligible human question/approval flows. Original desktop text round trips and a physical Android Claude choice were verified previously. Current native UI checks cover pairing, real usage and chat diagnostics.
 
 Remote access supports private VPN addresses but still needs the user's VPN setup. Push adapters are implemented; live push needs Firebase/APNs credentials, and LiveContainer cannot receive remote push. Codex's built-in question/permission owner callbacks and personalized Claude promotion detection remain provider limits. This is a testable local release, **not a claim that every original production milestone is complete**.
 

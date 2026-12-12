@@ -261,51 +261,43 @@ struct ChatView: View {
     @State private var pickingFile=false
     @State private var showingDetails=false
     @State private var reconnect=false
+    @State private var scrollRevision=0
     @FocusState private var composerFocused:Bool
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var pendingQuestion:Bool {store.history?.questions.contains {$0.state=="pending"} ?? false}
+    private var working:Bool {store.online && store.historyError==nil && !store.viewingEarlier && !store.hasNewer && store.history?.activity=="working" && !pendingQuestion}
     var body:some View {
         let chat=store.activeSession?.key==self.chat.key ? store.activeSession! : self.chat
         ZStack {
             PageBackground()
             if !store.online {OfflineView(store:store,reconnect:{reconnect=true})}
-            else {ScrollViewReader {proxy in
-                ScrollView {
+            else {
+                ChatScroller(target:ChatScrollTarget(chat:chat.key,message:store.messages.last?.id,text:store.messages.last?.text,question:store.history?.questions.last?.id,working:working,loading:store.loadingHistory,follow:followLatest && !store.viewingEarlier && !store.hasNewer,revision:scrollRevision),following:{followLatest=$0}) {
                     LazyVStack(alignment:.leading,spacing:14) {
                         if store.nextBefore != nil {Button("Load earlier messages") {followLatest=false;Task {await store.older()}}.frame(maxWidth:.infinity)}
                         if store.loadingHistory {ProgressView().frame(maxWidth:.infinity)}
                         if store.history?.partial==true {Text("Some transcript data is incomplete or still syncing.").font(.caption).foregroundStyle(.secondary)}
                         ForEach(store.messages,id:\.id) {message in MessageBubble(message:message,provider:chat.providerName).id(message.id).onAppear {store.markRead(message.sequence)}}
                         ForEach(store.history?.questions ?? [],id:\.id) {request in QuestionPanel(request:request,busy:store.sending) {answers in Task {await store.answer(request,answers:answers)}}}
+                        if working {TypingBubble(provider:chat.providerName).id("typing")}
                         if let error=store.historyError {Text(error).foregroundStyle(.red).font(.footnote)}
                         Color.clear.frame(height:1).id("conversationBottom")
-                    }.padding(18).frame(maxWidth:820).frame(maxWidth:.infinity)
-                }.defaultScrollAnchor(.bottom)
-                .simultaneousGesture(DragGesture().onChanged {_ in followLatest=false})
-                .onChange(of:store.messages.last?.id) {_,id in
-                    guard followLatest,let id else {return}
-                    if reduceMotion {proxy.scrollTo("conversationBottom",anchor:.bottom)} else {withAnimation(.easeOut(duration:0.18)) {proxy.scrollTo("conversationBottom",anchor:.bottom)}}
+                    }.scrollTargetLayout().padding(18).frame(maxWidth:820).frame(maxWidth:.infinity)
                 }
-                .onChange(of:store.history?.questions.last?.id) {_,_ in if followLatest {proxy.scrollTo("conversationBottom",anchor:.bottom)}}
-                .onChange(of:composerFocused) {_,focused in
-                    guard focused,followLatest else {return}
-                    Task { @MainActor in
-                        // Keep the latest message above the keyboard after its inset settles.
-                        try? await Task.sleep(for:.milliseconds(300))
-                        guard composerFocused,followLatest,let id=store.messages.last?.id else {return}
-                        if reduceMotion {proxy.scrollTo(id,anchor:.bottom)} else {withAnimation(.easeOut(duration:0.18)) {proxy.scrollTo(id,anchor:.bottom)}}
+                .onChange(of:composerFocused) {_,focused in if focused && followLatest {scrollRevision += 1}}
+                .overlay(alignment:.bottomTrailing) {
+                    if !followLatest || store.viewingEarlier || store.hasNewer {
+                        Button("Latest",systemImage:"arrow.down") {followLatest=true;Task {await store.latest();scrollRevision += 1}}.buttonStyle(.bordered).padding()
                     }
                 }
-                .overlay(alignment:.bottomTrailing) {if !followLatest || store.viewingEarlier || store.hasNewer {Button("Latest",systemImage:"arrow.down") {followLatest=true;Task {await store.latest();if let id=store.messages.last?.id {proxy.scrollTo(id,anchor:.bottom)}}}.buttonStyle(.bordered).padding()}}
-            }}
+            }
         }
         .navigationTitle(chat.title).navigationBarTitleDisplayMode(.inline)
         .toolbar {Button("Details") {showingDetails=true}}
         .navigationDestination(isPresented:$showingDetails) {ChatDetails(store:store,chat:chat,computer:store.snapshot?.computer.name ?? "Mac")}
         .safeAreaInset(edge:.bottom) {
             if store.online {VStack(spacing:8) {
-                if store.history?.activity=="working" {HStack {ProgressView();Text("\(chat.providerName) is working…").font(.caption)}}
                 ForEach(store.filesFor(chat.key)) {file in
                     HStack {
                         Text(file.name+" · "+(file.status=="uploading" ? "\(Int(file.progress*100))%":file.status)).font(.caption).lineLimit(1)
@@ -343,6 +335,118 @@ struct ChatView: View {
     }
 }
 
+private struct ChatScrollTarget: Equatable {
+    let chat:String
+    let message:String?
+    let text:String?
+    let question:String?
+    let working:Bool
+    let loading:Bool
+    let follow:Bool
+    let revision:Int
+}
+
+private struct ChatScroller<Content:View>: View {
+    let target:ChatScrollTarget
+    let following:(Bool)->Void
+    @ViewBuilder let content:()->Content
+    var body:some View {
+        if #available(iOS 18, *) {ModernChatScroller(target:target,following:following,content:content)}
+        else {
+            ScrollViewReader {proxy in
+                ScrollView {content()}.defaultScrollAnchor(.bottom)
+                    .modifier(ChatScrollTracking(following:following))
+                    .task(id:target) {
+                        guard target.follow,!target.loading else {return}
+                        await Task.yield()
+                        proxy.scrollTo(target.question ?? target.message ?? "conversationBottom",anchor:.bottom)
+                        try? await Task.sleep(for:.milliseconds(80))
+                        guard !Task.isCancelled else {return}
+                        proxy.scrollTo(target.question ?? target.message ?? "conversationBottom",anchor:.bottom)
+                    }
+            }
+        }
+    }
+}
+
+@available(iOS 18, *)
+private struct ModernChatScroller<Content:View>: View {
+    let target:ChatScrollTarget
+    let following:(Bool)->Void
+    @ViewBuilder let content:()->Content
+    @State private var position=ScrollPosition(edge:.bottom)
+    var body:some View {
+        ScrollView {content()}
+            .scrollPosition($position)
+            .defaultScrollAnchor(.bottom,for:.initialOffset)
+            .defaultScrollAnchor(target.follow ? .bottom:nil,for:.sizeChanges)
+            .modifier(ChatScrollTracking(following:following))
+            .onScrollGeometryChange(for:CGSize.self) {$0.contentSize} action: {_,size in
+                guard target.follow,!target.loading,size.height>0 else {return}
+                let anchor=target.working ? "typing":target.question ?? target.message ?? "conversationBottom"
+                position.scrollTo(id:anchor,anchor:.bottom)
+            }
+            .task(id:target) {
+                guard target.follow,!target.loading else {return}
+                await Task.yield()
+                let anchor=target.working ? "typing":target.question ?? target.message ?? "conversationBottom"
+                position.scrollTo(id:anchor,anchor:.bottom)
+                try? await Task.sleep(for:.milliseconds(80))
+                guard !Task.isCancelled else {return}
+                position.scrollTo(id:anchor,anchor:.bottom)
+            }
+    }
+}
+
+private struct ChatScrollTracking: ViewModifier {
+    let following:(Bool)->Void
+    @State private var userScrolling=false
+    func body(content:Content) -> some View {
+        if #available(iOS 18, *) {
+            content.onScrollPhaseChange {old,new,context in
+                let interacting=new == .tracking || new == .interacting || new == .decelerating
+                if interacting || userScrolling && new == .idle {
+                    let geometry=context.geometry
+                    following(geometry.visibleRect.maxY >= geometry.contentSize.height-56)
+                }
+                userScrolling=interacting
+            }.onScrollGeometryChange(for:Bool.self) {geometry in
+                geometry.visibleRect.maxY >= geometry.contentSize.height-56
+            } action: {_,atBottom in if userScrolling {following(atBottom)}}
+        } else {
+            content.simultaneousGesture(DragGesture().onChanged {value in if value.translation.height>0 {following(false)}})
+        }
+    }
+}
+
+private struct TypingBubble: View {
+    let provider:String
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+    var body:some View {
+        VStack(alignment:.leading,spacing:5) {
+            Text(provider).font(.caption).foregroundStyle(.secondary)
+            if reduceMotion || phase != .active {dots(time:nil)}
+            else {TimelineView(.animation(minimumInterval:1.0/30)) {context in dots(time:context.date.timeIntervalSinceReferenceDate)}}
+        }.accessibilityElement(children:.ignore).accessibilityLabel("\(provider) is working").accessibilityIdentifier("typingBubble")
+    }
+    private func lift(time:TimeInterval?,index:Int) -> Double {
+        guard let time else {return 0}
+        let progress=time/1.2-Double(index)*0.15
+        return max(0.0,sin(progress*2.0*Double.pi))
+    }
+    private func dots(time:TimeInterval?) -> some View {
+        HStack(spacing:6) {
+            ForEach(0..<3) {index in
+                let lift=lift(time:time,index:index)
+                Circle().fill(.secondary).frame(width:8,height:8).opacity(0.55+0.45*lift).offset(y:-4*lift).frame(height:18)
+            }
+        }.padding(.horizontal,18).padding(.vertical,12)
+            .background(scheme == .dark ? Color(white:0.09):Color(white:0.93),in:.rect(cornerRadius:20))
+    }
+}
+
 private struct MessageBubble: View {
     @State private var expanded=false
     let message:BridgeMessage
@@ -356,7 +460,7 @@ private struct MessageBubble: View {
             if outgoing {Spacer(minLength:30)}
             VStack(alignment:.leading,spacing:7) {
                 Text(outgoing ? "You":provider).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                Text(visible).font(visible.contains("```") ? .system(.body,design:.monospaced):.body).textSelection(.enabled)
+                Text(visible).accessibilityIdentifier("message-"+message.id).font(visible.contains("```") ? .system(.body,design:.monospaced):.body).textSelection(.enabled)
                 if long {HStack {Button(expanded ? "Show less":"Expand message") {expanded.toggle()};Button("Copy full text") {UIPasteboard.general.string=message.text}}.font(.caption)}
             }.padding(16).background(outgoing ? (scheme == .dark ? Color(red:0.055,green:0.12,blue:0.23):Color.blue.opacity(0.11)):(scheme == .dark ? Color(white:0.065):Color.white),in:.rect(cornerRadius:22))
             if !outgoing {Spacer(minLength:20)}

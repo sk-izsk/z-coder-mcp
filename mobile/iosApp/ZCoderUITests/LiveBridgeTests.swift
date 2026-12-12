@@ -3,6 +3,31 @@ import XCTest
 /// Opt-in integration test. Requires the local bridge and the two enrolled desktop TEST chats.
 /// Open the private connection link in this simulator before running. Never target a work chat.
 final class LiveBridgeTests: XCTestCase {
+    @MainActor func testLatestMessagesOnOpening() throws {
+        continueAfterFailure=false
+        let environment=ProcessInfo.processInfo.environment
+        let link=try XCTUnwrap(environment["TEST_RUNNER_ZCODER_TEST_LINK"] ?? environment["ZCODER_TEST_LINK"])
+        let sid=try XCTUnwrap(environment["TEST_RUNNER_ZCODER_TEST_CODEX_SESSION"] ?? environment["ZCODER_TEST_CODEX_SESSION"])
+        let app=XCUIApplication();app.launchEnvironment["ZCODER_UI_TEST_CONNECTION"]=link;app.launchEnvironment["ZCODER_UI_TEST_SESSION"]="codex:"+sid
+        app.terminate();app.launch()
+        XCTAssertTrue(app.buttons["Details"].waitForExistence(timeout:25))
+        let messageID=try XCTUnwrap(environment["TEST_RUNNER_ZCODER_TEST_LATEST_MESSAGE"] ?? environment["ZCODER_TEST_LATEST_MESSAGE"])
+        let bottom=app.staticTexts["message-"+messageID]
+        XCTAssertTrue(bottom.waitForExistence(timeout:15))
+        let visible=NSPredicate(format:"hittable == true")
+        expectation(for:visible,evaluatedWith:bottom)
+        waitForExpectations(timeout:10)
+        let scroll=app.scrollViews.firstMatch
+        scroll.swipeDown(velocity:.slow)
+        let latest=app.buttons["Latest"]
+        XCTAssertTrue(latest.waitForExistence(timeout:5),"Reading older messages should reveal the return-to-latest button.")
+        latest.tap()
+        expectation(for:visible,evaluatedWith:bottom)
+        waitForExpectations(timeout:10)
+        let attachment=XCTAttachment(screenshot:app.screenshot());attachment.name="latest-messages-at-bottom";attachment.lifetime = .keepAlways;add(attachment)
+        // Read-only: never dispatch a message or answer a provider question.
+    }
+
     @MainActor func testChatDetailsRetainsSelectedConversation() throws {
         continueAfterFailure=false
         let environment=ProcessInfo.processInfo.environment

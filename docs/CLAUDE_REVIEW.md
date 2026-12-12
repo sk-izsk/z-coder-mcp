@@ -1,4 +1,4 @@
-# Claude review brief — 0.3.0
+# Claude review brief — 0.3.1
 
 Review the actual code and [implementation ledger](IMPLEMENTATION_STATUS.md), not a blanket completion claim. The user requested autonomous implementation followed by a full phone/iPad test. Source now includes discovery/indexing, native profiles/code pairing, resumable file references, usage/reset controls, scoped interaction hooks and optional push adapters.
 
