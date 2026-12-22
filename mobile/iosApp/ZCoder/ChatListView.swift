@@ -1,0 +1,58 @@
+import SwiftUI
+import Shared
+
+struct ChatListView: View {
+    let store:BridgeStore
+    @Binding var selection:String?
+    @State private var query=""
+    @State private var provider="All"
+    @State private var hiding:BridgeSession?
+    private var chats:[BridgeSession] {
+        BridgeCodec.shared.search(sessions:store.snapshot?.sessions ?? [],query:query,provider:provider).filter {!store.hidden.contains("\($0.computerId):\($0.key)")}
+    }
+    var body:some View {
+        List(selection:$selection) {
+            Picker("Provider",selection:$provider) {ForEach(["All","Claude","Codex"],id:\.self) {Text($0)}}.pickerStyle(.segmented).listRowBackground(Color.clear).listRowSeparator(.hidden)
+            ForEach(chats,id:\.key) {chat in
+                ChatRow(chat:chat).tag(chat.key).listRowBackground(selection==chat.key ? Color.mine:Color.clear)
+                    .swipeActions {Button("Hide",role:.destructive) {hiding=chat}}
+                    .contextMenu {Button("Hide",systemImage:"eye.slash") {hiding=chat}}
+            }
+            if chats.isEmpty {Text(query.isEmpty ? "No chats yet. If you just connected, history may still be loading.":"Nothing matches “\(query)”.").foregroundStyle(.secondary).listRowBackground(Color.clear).listRowSeparator(.hidden)}
+            if store.snapshot?.nextCursor != nil {Button(store.loadingMoreChats ? "Loading…":"Load more chats") {Task {await store.moreChats()}}.disabled(store.loadingMoreChats).listRowBackground(Color.clear)}
+            if !store.hidden.isEmpty {Button("Restore hidden chats") {store.restore()}.listRowBackground(Color.clear)}
+        }
+        .listStyle(.plain).scrollContentBackground(.hidden).background(PageBackground())
+        .navigationTitle("Chats").searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:"Search projects and chats")
+        .onChange(of:query) {_,_ in store.search(query,provider:provider)}
+        .onChange(of:provider) {_,_ in store.search(query,provider:provider)}
+        .confirmationDialog("Hide this chat?",isPresented:Binding(get:{hiding != nil},set:{if !$0 {hiding=nil}}),titleVisibility:.visible) {
+            Button("Hide",role:.destructive) {if let hiding {store.hide(hiding.key)};hiding=nil}
+        } message: {Text("It stays on your Mac. You can restore hidden chats at the end of this list.")}
+    }
+}
+
+/// Time for today, weekday for this week, otherwise a date.
+func shortTime(_ epoch:Double) -> String {
+    let date=Date(timeIntervalSince1970:epoch)
+    if Calendar.current.isDateInToday(date) {return date.formatted(date:.omitted,time:.shortened)}
+    return Date().timeIntervalSince(date)<6*86400 ? date.formatted(.dateTime.weekday()):date.formatted(.dateTime.day().month())
+}
+
+private struct ChatRow: View {
+    let chat:BridgeSession
+    var body:some View {
+        HStack(alignment:.top,spacing:12) {
+            ProviderMark(provider:chat.provider)
+            VStack(alignment:.leading,spacing:3) {
+                HStack(alignment:.firstTextBaseline) {
+                    Text(chat.title).font(.headline).fontWeight(chat.unread ? .bold:.medium).lineLimit(1).accessibilityIdentifier("chat-\(chat.key)")
+                    Spacer(minLength:8)
+                    Text(shortTime(chat.updatedAt)).font(.caption).foregroundStyle(chat.unread ? Color.iris:.secondary)
+                }
+                Text(chat.preview.isEmpty ? chat.statusDetail:chat.preview).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                Text(chat.project).font(.caption).foregroundStyle(Color.iris).lineLimit(1)
+            }
+        }.padding(.vertical,4).accessibilityElement(children:.combine).accessibilityValue(chat.unread ? "Unread":"")
+    }
+}

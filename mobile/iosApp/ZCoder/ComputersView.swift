@@ -1,0 +1,140 @@
+import SwiftUI
+import Shared
+import VisionKit
+import AVFoundation
+
+struct ComputersView: View {
+    let store:BridgeStore
+    let connect:()->Void
+    let openChats:()->Void
+    @State private var removing:ComputerProfile?
+    var body:some View {
+        List {
+            ForEach(store.computers.sorted {$0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending}) {computer in
+                Section {
+                    Button {Task {if store.selectedComputer != computer.id {await store.switchComputer(computer.id)};if store.online {openChats()}}} label: {
+                        HStack(spacing:14) {
+                            Image(systemName:"desktopcomputer").font(.title3).foregroundStyle(Color.iris)
+                            VStack(alignment:.leading,spacing:2) {
+                                Text(computer.name).font(.headline).foregroundStyle(Color.primary).accessibilityIdentifier("connectedComputer")
+                                Text(status(computer)).font(.subheadline).foregroundStyle(computer.status=="online" ? Color.online:computer.status=="pair_again" ? .needsYou:.secondary)
+                            }
+                        }.padding(.vertical,6)
+                    }
+                    if computer.status=="pair_again" {Button("Pair again",action:connect)}
+                    if store.selectedComputer==computer.id {Button("Remove this computer",role:.destructive) {removing=computer}}
+                }.listRowBackground(Color.panel)
+            }
+            Section {
+                Button("Add a computer",systemImage:"plus",action:connect).accessibilityIdentifier("addComputer")
+                Button("Allow notifications",systemImage:"bell") {Task {await store.allowNotifications()}}
+            } footer: {Text(store.pushStatus)}.listRowBackground(Color.panel)
+        }.scrollContentBackground(.hidden).background(PageBackground()).navigationTitle("Computers")
+        .confirmationDialog("Remove \(removing?.name ?? "")?",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing=nil}}),titleVisibility:.visible) {
+            Button("Remove",role:.destructive) {store.disconnect();removing=nil}
+        } message: {Text("This device forgets its key. Nothing on the Mac is deleted.")}
+    }
+    private func status(_ computer:ComputerProfile) -> String {
+        switch computer.status {case "online":"Online";case "pair_again":"Needs pairing again";case "offline":"Offline";default:"Checking…"}
+    }
+}
+
+struct OfflineView: View {
+    let store:BridgeStore
+    let reconnect:()->Void
+    var body:some View {
+        let name=store.computers.first {$0.id==store.selectedComputer}?.name ?? "Your Mac"
+        ContentUnavailableView {Label(store.keyRejected ? "Pair \(name) again":"\(name) is offline",systemImage:store.keyRejected ? "key":"desktopcomputer.trianglebadge.exclamationmark")}
+            description: {Text(store.error ?? "Reconnecting. Your draft is kept and sending is paused.")}
+            actions: {Button(store.keyRejected ? "Pair again":"Try again") {if store.keyRejected {reconnect()} else {Task {await store.retry()}}}.primaryAction()}
+            .background(PageBackground())
+    }
+}
+
+struct ConnectionSheet: View {
+    @Bindable var store:BridgeStore
+    @State private var link=""
+    @State private var remember=true
+    @State private var validation:String?
+    @State private var scanning=false
+    @State private var codeMode=false
+    @State private var address=""
+    @State private var code=""
+    @Environment(\.dismiss) private var dismiss
+    var body:some View {
+        NavigationStack {
+            ZStack {
+                PageBackground()
+                ScrollView {VStack(alignment:.leading,spacing:20) {
+                    Text("On the Mac, open the Z Coder pairing page and scan its QR code, or enter its details below.").foregroundStyle(.secondary)
+                    Button("Scan QR code",systemImage:"qrcode.viewfinder") {
+                        Task {
+                            guard DataScannerViewController.isSupported else {validation="Camera scanning is unavailable on this device. Paste the connection link instead.";return}
+                            let status=AVCaptureDevice.authorizationStatus(for:.video)
+                            var allowed=status == .authorized
+                            if status == .notDetermined {allowed=await AVCaptureDevice.requestAccess(for:.video)}
+                            if allowed && DataScannerViewController.isAvailable {scanning=true}
+                            else {validation="Allow camera access in Settings, or paste the connection link instead."}
+                        }
+                    }.primaryAction()
+                    Toggle("Use connection code",isOn:$codeMode)
+                    if codeMode {
+                        VStack(alignment:.leading,spacing:6) {
+                            Text("Computer address").font(.caption).foregroundStyle(.secondary)
+                            TextField("Computer address",text:$address,prompt:Text("http://192.168.1.10:47931").foregroundColor(.secondary)).accessibilityLabel("Computer address").accessibilityIdentifier("pairAddress").textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                        }
+                        VStack(alignment:.leading,spacing:6) {
+                            Text("6-character code").font(.caption).foregroundStyle(.secondary)
+                            TextField("6-character code",text:$code,prompt:Text("AB2CD3").foregroundColor(.secondary)).accessibilityLabel("6-character code").accessibilityIdentifier("pairCode").textInputAutocapitalization(.characters).autocorrectionDisabled().textFieldStyle(.roundedBorder).onChange(of:code) {_,value in code=String(value.uppercased().filter {$0.isLetter || $0.isNumber}.prefix(6))}
+                        }
+                        Text("Enter the address below your computer's QR. The code expires after five minutes.").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        SecureField("Connection link",text:$link).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).accessibilityIdentifier("connectionLink")
+                        Toggle("Remember securely on this device",isOn:$remember)
+                    }
+                    if let validation {Text(validation).font(.footnote).foregroundStyle(.red)}
+                    Button("Connect") {
+                        if codeMode {Task {if await store.pair(address:address,code:code) {dismiss()} else {validation=store.error}}}
+                        else {do {_=try BridgeCodec.shared.connection(link:link);Task {await store.connect(link,remember:remember)};dismiss()}
+                        catch {validation="Paste the complete private connection link from your Mac."}}
+                    }.primaryAction().disabled(codeMode ? code.count != 6 || address.isEmpty:link.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty).accessibilityIdentifier("confirmConnection")
+                }.padding(24).frame(maxWidth:560)}
+            }.navigationTitle("Connect your Mac").toolbar {Button("Cancel") {dismiss()}}
+        }.presentationDetents([.large])
+        .fullScreenCover(isPresented:$scanning) {
+            NavigationStack {
+                CameraQRScanner {value in
+                    do {if value.hasPrefix("zcoder-pair:") {let scanned=try BridgeCodec.shared.pairingScan(value:value);address=scanned.address;code=scanned.code;codeMode=true} else {link=try BridgeCodec.shared.scannedConnection(value:value);codeMode=false};validation=nil}
+                    catch {validation="This is not a valid Z Coder connection QR."}
+                    scanning=false
+                } failed:{validation="Camera scanning is unavailable. Paste the connection link instead.";scanning=false}
+                .ignoresSafeArea(edges:.bottom).navigationTitle("Scan your Mac's QR")
+                .toolbar {Button("Cancel") {scanning=false}}
+            }
+        }
+    }
+}
+
+private struct CameraQRScanner: UIViewControllerRepresentable {
+    let found:(String)->Void
+    let failed:()->Void
+    func makeCoordinator() -> Coordinator {Coordinator(found:found,failed:failed)}
+    func makeUIViewController(context:Context) -> DataScannerViewController {
+        let controller=DataScannerViewController(recognizedDataTypes:[.barcode(symbologies:[.qr])],qualityLevel:.balanced,recognizesMultipleItems:false,isHighFrameRateTrackingEnabled:false,isPinchToZoomEnabled:true,isGuidanceEnabled:true,isHighlightingEnabled:true)
+        controller.delegate=context.coordinator
+        DispatchQueue.main.async {do {try controller.startScanning()} catch {failed()}}
+        return controller
+    }
+    func updateUIViewController(_ controller:DataScannerViewController,context:Context) {}
+    static func dismantleUIViewController(_ controller:DataScannerViewController,coordinator:Coordinator) {controller.stopScanning()}
+    @MainActor final class Coordinator:NSObject,DataScannerViewControllerDelegate {
+        let found:(String)->Void;let failed:()->Void;private var handled=false
+        init(found:@escaping (String)->Void,failed:@escaping ()->Void) {self.found=found;self.failed=failed}
+        func dataScanner(_ dataScanner:DataScannerViewController,didAdd addedItems:[RecognizedItem],allItems:[RecognizedItem]) {
+            guard !handled else {return}
+            for item in addedItems {if case .barcode(let barcode)=item,let value=barcode.payloadStringValue {handled=true;dataScanner.stopScanning();found(value);return}}
+        }
+        func dataScanner(_ dataScanner:DataScannerViewController,becameUnavailableWithError error:DataScannerViewController.ScanningUnavailable) {guard !handled else {return};handled=true;failed()}
+    }
+}
+

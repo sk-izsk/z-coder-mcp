@@ -32,6 +32,5 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
-    implementation("dev.chrisbanes.haze:haze:1.7.3")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
 }

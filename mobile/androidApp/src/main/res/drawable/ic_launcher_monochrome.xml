@@ -1,1 +1,4 @@
-<inset xmlns:android="http://schemas.android.com/apk/res/android" android:drawable="@drawable/ic_notification" android:inset="24dp" />
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="7.6" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M39.38,40.5H68.62L39.38,67.5H56.53" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M64.12,67.5a4.5,4.5 0,1 0,9 0a4.5,4.5 0,1 0,-9 0Z" />
+</vector>
