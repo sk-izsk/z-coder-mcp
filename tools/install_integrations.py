@@ -20,8 +20,8 @@ def install_claude(project):
     hooks=data.setdefault('hooks',{})
     runtime=INSTALL/'runtime' if (INSTALL/'runtime/companion/claude_hooks.py').is_file() else ROOT
     command=shlex.join([sys.executable,str(runtime/'companion/claude_hooks.py')])
-    question=shlex.join([sys.executable,str(runtime/'prototype/claude_question_hook.py')])
-    owned={shlex.join([sys.executable,str(base/name)]) for base in (ROOT,runtime) for name in ('companion/claude_hooks.py','prototype/claude_question_hook.py')}
+    question=command+' --question'
+    owned={shlex.join([sys.executable,str(base/name)]) for base in (ROOT,runtime) for name in ('companion/claude_hooks.py','prototype/claude_question_hook.py')}|{question}
     for event,groups in hooks.items():
         for group in groups:group['hooks']=[h for h in group.get('hooks',[]) if h.get('command') not in owned]
         hooks[event]=[group for group in groups if group.get('hooks')]

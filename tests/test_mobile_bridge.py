@@ -6,7 +6,8 @@ import threading
 import unittest
 
 from http.server import ThreadingHTTPServer
-from prototype.server import App, handler, load_config, read_messages
+from companion.app import App, load_config, read_messages
+from companion.server import handler
 
 
 class MobileBridgeTests(unittest.TestCase):
@@ -93,7 +94,7 @@ class AttachmentReceiptMigrationTests(unittest.TestCase):
         app.attachments.create(identifier,key,'fixture.txt',len(data),hashlib.sha256(data).hexdigest())
         app.attachments.chunk(identifier,key,0,data);app.attachments.finish(identifier,key)
         command={'text':'Read this fixture','commandId':str(uuid.uuid4()),'attachments':[identifier]}
-        with patch('prototype.server.execute',return_value={'status':'queued'}) as dispatch:
+        with patch('companion.app.execute',return_value={'status':'queued'}) as dispatch:
             self.assertEqual(app.send(key,command)['status'],'queued')
             with tempfile.TemporaryDirectory() as moved:
                 shutil.copytree(self.root,moved,dirs_exist_ok=True)

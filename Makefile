@@ -1,4 +1,4 @@
-.PHONY: test doctor prototype
+.PHONY: test doctor serve
 
 test:
 	python3 -m unittest discover -s tests -v
@@ -6,5 +6,5 @@ test:
 doctor:
 	python3 -m tools.desktop_doctor
 
-prototype:
-	python3 -m prototype.server
+serve:
+	python3 -m companion.server

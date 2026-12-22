@@ -5,8 +5,8 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
-from prototype.question_bridge import QuestionBridge, validate_answers
-from prototype.claude_question_hook import run
+from companion.question_bridge import QuestionBridge, validate_answers
+from companion.claude_hooks import question as run
 
 QUESTIONS = [{"question": "Theme?", "options": [{"label": "Light"}, {"label": "Dark"}], "multiSelect": False}]
 

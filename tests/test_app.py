@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 import uuid
 
-from prototype.server import App, Problem, load_config, read_messages
+from companion.app import App, Problem, load_config, read_messages
 
 
 class PrototypeTests(unittest.TestCase):
@@ -65,7 +65,7 @@ class PrototypeTests(unittest.TestCase):
         app = self.app()
         key = "codex:" + self.sid
         body = {"commandId": str(uuid.uuid4()), "text": "hello"}
-        with patch("prototype.server.execute", return_value={"status": "queued"}) as execute:
+        with patch("companion.app.execute", return_value={"status": "queued"}) as execute:
             first = app.send(key, body)
             self.assertEqual(app.send(key, body), first)
             execute.assert_called_once()
@@ -85,7 +85,7 @@ class PrototypeTests(unittest.TestCase):
             {"type": "tool_use", "id": "q1", "name": "AskUserQuestion", "input": {"questions": [
                 {"question": "Theme?", "options": [{"label": "Dark"}]}]}}]}}])
         app = self.app()
-        with patch("prototype.server.claude_send") as send:
+        with patch("companion.app.claude_send") as send:
             result = app.send("claude:" + self.sid, {"commandId": str(uuid.uuid4()), "text": "Dark"})
             self.assertEqual(result["status"], "rejected")
             send.assert_not_called()
@@ -95,7 +95,7 @@ class PrototypeTests(unittest.TestCase):
         app = self.app()
         key = "codex:" + self.sid
         body = {"commandId": str(uuid.uuid4()), "text": "hello"}
-        with patch("prototype.server.execute", return_value={"status": "queued"}):
+        with patch("companion.app.execute", return_value={"status": "queued"}):
             app.send(key, body)
             with self.assertRaises(Problem):
                 app.send(key, {**body, "text": "different"})
@@ -104,7 +104,7 @@ class PrototypeTests(unittest.TestCase):
         self.write([self.header()])
         app = self.app()
         body = {"commandId": str(uuid.uuid4()), "text": "hello"}
-        with patch("prototype.server.execute", side_effect=OSError()) as execute:
+        with patch("companion.app.execute", side_effect=OSError()) as execute:
             self.assertEqual(app.send("codex:" + self.sid, body)["status"], "unknown")
             self.assertEqual(app.send("codex:" + self.sid, body)["status"], "unknown")
             execute.assert_called_once()

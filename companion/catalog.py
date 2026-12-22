@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 
-from prototype.questions import extract_questions
+from companion.questions import extract_questions
 
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 MAX_LINE = 4 * 1024 * 1024

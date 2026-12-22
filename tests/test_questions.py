@@ -1,6 +1,6 @@
 import json
 import unittest
-from prototype.questions import extract_questions
+from companion.questions import extract_questions
 
 
 class QuestionTests(unittest.TestCase):

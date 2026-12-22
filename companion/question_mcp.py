@@ -16,7 +16,7 @@ if __package__ in (None, ""):
 from companion.catalog import Catalog
 from companion.paths import state_directory
 from companion.scope import interaction_blocked
-from prototype.question_bridge import QuestionBridge
+from companion.question_bridge import QuestionBridge
 
 SCHEMA={'type':'object','properties':{
     'provider':{'type':'string','enum':['claude','codex']},

@@ -15,7 +15,7 @@ ROOT=Path(__file__).resolve().parent.parent
 
 def specification(address,port=47931,vpn=None):
     runtime=INSTALL/'runtime';state=INSTALL/'state';logs=INSTALL/'logs'
-    args=[sys.executable,'-u','-m','prototype.server','--directory',str(state),'--port',str(port),'--lan-address',address]
+    args=[sys.executable,'-u','-m','companion.server','--directory',str(state),'--port',str(port),'--lan-address',address]
     if vpn:args.extend(['--vpn-address',vpn])
     environment={'PYTHONUNBUFFERED':'1'}
     existing=Path.home()/'Library/LaunchAgents'/f'{LABEL}.plist'
@@ -42,7 +42,7 @@ def install(address,port=47931,vpn=None):
     if config_path.is_file() and (source_state/'catalog.sqlite3').is_file():
         import sqlite3
         from companion.scope import interaction_blocked
-        from prototype.question_bridge import save
+        from companion.question_bridge import save
         config=json.loads(config_path.read_text());pinned=set(config.get('protectedSessions',[]))
         with sqlite3.connect(source_state/'catalog.sqlite3') as db:
             for provider,sid,cwd in db.execute('SELECT provider,id,cwd FROM sessions'):

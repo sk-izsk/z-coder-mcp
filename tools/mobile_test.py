@@ -35,7 +35,7 @@ def stop():
         subprocess.run(["launchctl","bootout",f"gui/{os.getuid()}/com.izsk.zcoder.companion"],capture_output=True)
         record.unlink(missing_ok=True);return
     command = subprocess.run(["/bin/ps", "-p", str(saved["pid"]), "-o", "command="], capture_output=True, text=True).stdout
-    if "prototype.server" in command and str(DIRECTORY) in command:
+    if "companion.server" in command and str(DIRECTORY) in command:
         os.kill(saved["pid"], signal.SIGTERM)
         for _ in range(30):
             try:
@@ -55,7 +55,7 @@ def start(address, port, enable_discovery=True, protect=(), computer_name=None, 
     if not ipaddress.ip_address(address).is_private:
         raise ValueError("A private LAN address is required.")
     config_path = DIRECTORY / "config.json"
-    from prototype.server import load_config
+    from companion.app import load_config
     was_new=not config_path.exists()
     config=load_config(DIRECTORY)
     if was_new:config["computer"]["name"]=socket.gethostname().split(".")[0]
@@ -86,7 +86,7 @@ def start(address, port, enable_discovery=True, protect=(), computer_name=None, 
     else:
         stop()
     with (MOBILE / "bridge.log").open("ab") as log:
-        command=[sys.executable,"-u","-m","prototype.server","--directory",str(DIRECTORY),"--port",str(port),"--lan-address",address]
+        command=[sys.executable,"-u","-m","companion.server","--directory",str(DIRECTORY),"--port",str(port),"--lan-address",address]
         if vpn_address:command.extend(["--vpn-address",vpn_address])
         if not managed: process = subprocess.Popen(command, cwd=ROOT,
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
