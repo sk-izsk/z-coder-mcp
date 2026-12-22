@@ -19,13 +19,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,8 +40,13 @@ import kotlinx.coroutines.flow.debounce
     val clipboard=LocalClipboardManager.current
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri->uri?.let(model::attach)}
     val files=model.filesFor(chat.key)
-    val listState=rememberLazyListState();var followLatest by remember(chat.key) {mutableStateOf(true)}
+    val listState=rememberLazyListState();var followLatest by remember(chat.key) {mutableStateOf(state.focus==null)}
     val currentMessages by rememberUpdatedState(state.messages)
+    // Activity sits under the message it followed.
+    val timeline=remember(state.messages,state.steps,state.nextBefore) {
+        val groups=state.steps.groupBy {it.after};val first=state.messages.firstOrNull()?.sequence ?: Long.MAX_VALUE
+        (if(state.nextBefore==null) groups.filterKeys {it<first} else emptyMap()).map {(after,steps)->after to (steps as Any)}+state.messages.flatMap {listOfNotNull(it.sequence to it,groups[it.sequence]?.let {steps->it.sequence to steps})}
+    }
     val working=state.online && state.historyError==null && !state.viewingEarlier && !state.hasNewer && state.history?.activity=="working" && state.history?.questions?.none {it.state=="pending"}!=false
     val dragged by listState.interactionSource.collectIsDraggedAsState()
     val viewport by remember {derivedStateOf {listState.layoutInfo.viewportSize}}
@@ -56,26 +59,33 @@ import kotlinx.coroutines.flow.debounce
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { visible -> currentMessages.find { it.id==visible.key }?.sequence }.maxOrNull() }
             .distinctUntilChanged().debounce(250).collect { sequence -> if(sequence!=null) model.markRead(sequence) }
     }
-    LaunchedEffect(chat.key,state.messages.lastOrNull(),state.history?.questions,working,state.historyError,viewport,followLatest,state.loadingHistory) {
+    LaunchedEffect(chat.key,timeline.lastOrNull(),timeline.size,state.history?.questions,working,state.historyError,viewport,followLatest,state.loadingHistory) {
         if(followLatest && !state.loadingHistory && !state.viewingEarlier && !state.hasNewer) {
-            val count=2+state.messages.size+(state.history?.questions?.size ?: 0)+(if(working) 1 else 0)+(if(state.history?.partial==true) 1 else 0)+(if(state.historyError!=null) 1 else 0)
+            val count=2+timeline.size+(state.history?.questions?.size ?: 0)+(if(working) 1 else 0)+(if(state.history?.partial==true) 1 else 0)+(if(state.historyError!=null) 1 else 0)
             snapshotFlow {listState.layoutInfo.totalItemsCount}.first {it==count}
             withFrameNanos { }
             // A bottom anchor also exposes the END of an unusually tall message.
             listState.scrollToItem(count-1)
         }
     }
+    LaunchedEffect(state.focus,state.messages.isEmpty()) {
+        val at=timeline.indexOfFirst {it.first==state.focus && it.second is BridgeMessage}
+        if(at>=0) {followLatest=false;listState.scrollToItem(at+1+(if(state.history?.partial==true) 1 else 0))}
+    }
     Column(Modifier.fillMaxSize().imePadding()) {
         LazyColumn(Modifier.weight(1f),state=listState,contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             item {if(state.nextBefore!=null) TextButton(onClick={followLatest=false;model.older()}) {Text("Load earlier messages")};if(state.loadingHistory) CircularProgressIndicator(Modifier.size(24.dp))}
             if(state.history?.partial==true) item {Text("Some transcript data is incomplete or still syncing.",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
-            items(state.messages,key={it.id}) {message -> val outgoing=message.role=="user"
+            items(timeline,key={(after,row)->if(row is BridgeMessage) row.id else "steps:$after"}) {(_,row)->
+                @Suppress("UNCHECKED_CAST")
+                val message=row as? BridgeMessage ?: return@items Activity(row as List<BridgeStep>,working && row===timeline.last().second)
+                val outgoing=message.role=="user"
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=if(outgoing) Arrangement.End else Arrangement.Start) {
-                    Column(Modifier.widthIn(max=620.dp).fillMaxWidth(if(outgoing) .9f else .97f).clip(RoundedCornerShape(22.dp)).background(if(outgoing) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer).padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.widthIn(max=620.dp).fillMaxWidth(if(outgoing) .9f else .97f).clip(RoundedCornerShape(22.dp)).background(if(outgoing) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer).then(if(message.sequence==state.focus) Modifier.border(2.dp,MaterialTheme.colorScheme.primary,RoundedCornerShape(22.dp)) else Modifier).padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                         Text(if(outgoing) "You" else chat.providerName,style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         var expanded by remember(message.id) {mutableStateOf(false)}
                         val visible=if(expanded || message.text.length<=8000) message.text else message.text.take(8000)+"…"
-                        SelectionContainer {Text(visible,color=if(outgoing) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,fontFamily=if(visible.contains("```")) FontFamily.Monospace else FontFamily.Default)}
+                        CompositionLocalProvider(LocalContentColor provides if(outgoing) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface) {MessageBody(visible,outgoing,model::image)}
                         if(message.text.length>8000) Row {TextButton(onClick={expanded=!expanded}) {Text(if(expanded) "Show less" else "Expand message")};TextButton(onClick={clipboard.setText(AnnotatedString(message.text))}) {Text("Copy full text")}}
                     }
                 }
@@ -101,7 +111,16 @@ import kotlinx.coroutines.flow.debounce
         if(!chat.capabilities.sendMessage || blocked) Text(if(blocked) "Answer the pending question before sending another message." else chat.statusDetail,Modifier.padding(16.dp),style=MaterialTheme.typography.bodySmall)
         else Row(Modifier.padding(12.dp).clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.surface.copy(alpha=.95f)).border(1.dp,MaterialTheme.colorScheme.outline.copy(alpha=.25f),RoundedCornerShape(28.dp)).padding(8.dp),verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             val draft=model.draftFor(chat.key)
-            GlyphButton(R.drawable.ic_attach,"Attach a file",enabled=!state.sending) {picker.launch(arrayOf("*/*"))}
+            var adding by remember {mutableStateOf(false)}
+            Box {
+                GlyphButton(R.drawable.ic_add,"Attach a file or use a saved prompt",enabled=!state.sending) {adding=true}
+                DropdownMenu(adding,{adding=false}) {
+                    DropdownMenuItem({Text("Attach a file")},{adding=false;picker.launch(arrayOf("*/*"))},leadingIcon={Glyph(R.drawable.ic_attach)})
+                    if(draft.isNotBlank() && draft !in state.prompts) DropdownMenuItem({Text("Save this message as a prompt")},{adding=false;model.setPrompts(listOf(draft.trim())+state.prompts)},leadingIcon={Glyph(R.drawable.ic_check)})
+                    state.prompts.forEach {prompt->DropdownMenuItem({Text(prompt,maxLines=2,overflow=TextOverflow.Ellipsis)},{adding=false;model.draft(listOf(draft,prompt).filter {it.isNotBlank()}.joinToString("\n"))},
+                        trailingIcon={GlyphButton(R.drawable.ic_close,"Delete saved prompt") {model.setPrompts(state.prompts-prompt)}})}
+                }
+            }
             OutlinedTextField(draft,model::draft,placeholder={Text("Message ${chat.providerName}")},modifier=Modifier.weight(1f),maxLines=5,shape=RoundedCornerShape(22.dp))
             Button(onClick=model::send,enabled=(draft.isNotBlank() || files.isNotEmpty()) && files.all {it.status=="ready"} && draft.length<=8000 && !state.sending && !uncertain && state.historyError==null,shape=CircleShape,contentPadding=PaddingValues(12.dp),modifier=Modifier.size(48.dp)) {Glyph(R.drawable.ic_send,"Send message")}
         }

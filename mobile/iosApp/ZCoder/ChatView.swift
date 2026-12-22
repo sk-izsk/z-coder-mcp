@@ -8,24 +8,37 @@ struct ChatView: View {
     @State private var followLatest=true
     @State private var pickingFile=false
     @State private var showingDetails=false
+    @State private var showingChanges=false
     @State private var reconnect=false
     @State private var scrollRevision=0
     @FocusState private var composerFocused:Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var pendingQuestion:Bool {store.history?.questions.contains {$0.state=="pending"} ?? false}
     private var working:Bool {store.online && store.historyError==nil && !store.viewingEarlier && !store.hasNewer && store.history?.activity=="working" && !pendingQuestion}
+    private struct Row:Identifiable {let id:String;let message:BridgeMessage?;let steps:[BridgeStep]}
+    /// Activity sits under the message it followed.
+    private var timeline:[Row] {
+        let groups=Dictionary(grouping:store.steps,by:\.after);let first=store.messages.first?.sequence ?? .max
+        let early=store.nextBefore==nil ? groups.keys.filter {$0<first}.sorted().map {Row(id:"steps:\($0)",message:nil,steps:groups[$0]!)}:[]
+        return early+store.messages.flatMap {message in [Row(id:message.id,message:message,steps:[])]+(groups[message.sequence].map {[Row(id:"steps:\(message.sequence)",message:nil,steps:$0)]} ?? [])}
+    }
+    private func addToDraft(_ prompt:String) {let old=store.draftFor(chat.key);store.setDraft(chat.key,old.isEmpty ? prompt:old+"\n"+prompt)}
     var body:some View {
         let chat=store.activeSession?.key==self.chat.key ? store.activeSession! : self.chat
         ZStack {
             PageBackground()
             if !store.online {OfflineView(store:store,reconnect:{reconnect=true})}
             else {
-                ChatScroller(target:ChatScrollTarget(chat:chat.key,message:store.messages.last?.id,text:store.messages.last?.text,question:store.history?.questions.last?.id,working:working,loading:store.loadingHistory,follow:followLatest && !store.viewingEarlier && !store.hasNewer,revision:scrollRevision),following:{followLatest=$0}) {
+                ChatScroller(target:ChatScrollTarget(chat:chat.key,message:timeline.last?.id,text:store.messages.last?.text,focus:store.focus.flatMap {at in store.messages.first {$0.sequence==at}?.id},question:store.history?.questions.last?.id,working:working,loading:store.loadingHistory,follow:followLatest && !store.viewingEarlier && !store.hasNewer,revision:scrollRevision),following:{followLatest=$0}) {
                     LazyVStack(alignment:.leading,spacing:14) {
                         if store.nextBefore != nil {Button("Load earlier messages") {followLatest=false;Task {await store.older()}}.frame(maxWidth:.infinity)}
                         if store.loadingHistory {ProgressView().frame(maxWidth:.infinity)}
                         if store.history?.partial==true {Text("Some transcript data is incomplete or still syncing.").font(.caption).foregroundStyle(.secondary)}
-                        ForEach(store.messages,id:\.id) {message in MessageBubble(message:message,provider:chat.providerName).id(message.id).onAppear {store.markRead(message.sequence)}}
+                        let rows=timeline
+                        ForEach(rows) {row in
+                            if let message=row.message {MessageBubble(message:message,provider:chat.providerName,found:message.sequence==store.focus,image:store.image).onAppear {store.markRead(message.sequence)}}
+                            else {ActivityView(steps:row.steps,working:working && row.id==rows.last?.id)}
+                        }
                         ForEach(store.history?.questions ?? [],id:\.id) {request in RequestCard(request:request,busy:store.answering.contains(request.id)) {answers,text in Task {await store.respond(store.selectedComputer ?? "",chat.key,request.id,answers,text)}}}
                         if working {TypingBubble(provider:chat.providerName).id("typing")}
                         if let error=store.historyError {Text(error).foregroundStyle(.red).font(.footnote)}
@@ -41,7 +54,11 @@ struct ChatView: View {
             }
         }
         .navigationTitle(chat.title).navigationBarTitleDisplayMode(.inline).toolbarTitleMenu {Text("\(chat.providerName) in \(chat.project)")}
-        .toolbar {Button("Details",systemImage:"info.circle") {showingDetails=true}}
+        .toolbar {
+            Button("Changed files",systemImage:"plusminus") {showingChanges=true}
+            Button("Details",systemImage:"info.circle") {showingDetails=true}
+        }
+        .navigationDestination(isPresented:$showingChanges) {ChangesView(store:store,chat:chat)}
         .navigationDestination(isPresented:$showingDetails) {ChatDetails(store:store,chat:chat,computer:store.snapshot?.computer.name ?? "Mac")}
         .safeAreaInset(edge:.bottom) {
             if store.online {VStack(spacing:8) {
@@ -62,7 +79,15 @@ struct ChatView: View {
                     Text(pendingQuestion ? "Answer the pending question before sending another message.":chat.statusDetail).font(.footnote).foregroundStyle(.secondary).padding()
                 } else {
                     HStack(alignment:.bottom,spacing:12) {
-                        Button {pickingFile=true} label: {Image(systemName:"paperclip").frame(width:44,height:44)}.accessibilityLabel("Attach a file").disabled(store.sending)
+                        let draft=store.draftFor(chat.key).trimmingCharacters(in:.whitespacesAndNewlines)
+                        Menu {
+                            Button("Attach a file",systemImage:"paperclip") {pickingFile=true}
+                            if !draft.isEmpty && !store.prompts.contains(draft) {Button("Save this message as a prompt",systemImage:"bookmark") {store.prompts.insert(draft,at:0)}}
+                            if !store.prompts.isEmpty {
+                                Section("Saved prompts") {ForEach(store.prompts,id:\.self) {prompt in Button(String(prompt.prefix(80))) {addToDraft(prompt)}}}
+                                Menu("Delete a prompt",systemImage:"trash") {ForEach(store.prompts,id:\.self) {prompt in Button(String(prompt.prefix(80)),role:.destructive) {store.prompts.removeAll {$0==prompt}}}}
+                            }
+                        } label: {Image(systemName:"plus").frame(width:44,height:44)}.accessibilityLabel("Attach a file or use a saved prompt").disabled(store.sending)
                         TextField("Message \(chat.providerName)",text:Binding(get:{store.draftFor(chat.key)},set:{store.setDraft(chat.key,$0)}),axis:.vertical)
                             .lineLimit(1...5).frame(minHeight:44).focused($composerFocused)
                             .contentShape(.rect).onTapGesture {composerFocused=true}.accessibilityIdentifier("messageComposer")
@@ -76,8 +101,9 @@ struct ChatView: View {
         .fileImporter(isPresented:$pickingFile,allowedContentTypes:[.item],allowsMultipleSelection:false) {result in
             if case .success(let urls)=result,let url=urls.first {Task {await store.attach(url)}}
         }
+        .onChange(of:store.focus,initial:true) {_,at in if at != nil {followLatest=false}}
         .task(id:chat.key) {if store.activeKey != chat.key {store.select(chat.key)}}
-        .onDisappear {if !showingDetails && store.activeKey==chat.key {store.select(nil)}}
+        .onDisappear {if !showingDetails && !showingChanges && store.activeKey==chat.key {store.select(nil)}}
         .sheet(isPresented:$reconnect) {ConnectionSheet(store:store)}
     }
 }
@@ -86,6 +112,7 @@ private struct ChatScrollTarget: Equatable {
     let chat:String
     let message:String?
     let text:String?
+    let focus:String?
     let question:String?
     let working:Bool
     let loading:Bool
@@ -103,6 +130,7 @@ private struct ChatScroller<Content:View>: View {
             ScrollViewReader {proxy in
                 ScrollView {content()}.defaultScrollAnchor(.bottom)
                     .modifier(ChatScrollTracking(following:following))
+                    .task(id:target.focus) {if let focus=target.focus {await Task.yield();proxy.scrollTo(focus,anchor:.top)}}
                     .task(id:target) {
                         guard target.follow,!target.loading else {return}
                         await Task.yield()
@@ -133,6 +161,7 @@ private struct ModernChatScroller<Content:View>: View {
                 let anchor=target.working ? "typing":target.question ?? target.message ?? "conversationBottom"
                 position.scrollTo(id:anchor,anchor:.bottom)
             }
+            .task(id:target.focus) {if let focus=target.focus {await Task.yield();position.scrollTo(id:focus,anchor:.top)}}
             .task(id:target) {
                 guard target.follow,!target.loading else {return}
                 await Task.yield()
@@ -197,6 +226,8 @@ private struct MessageBubble: View {
     @State private var expanded=false
     let message:BridgeMessage
     let provider:String
+    let found:Bool
+    let image:(String) async -> UIImage?
     var body:some View {
         let outgoing=message.role=="user"
         let long=message.text.utf8.count>8000
@@ -205,9 +236,10 @@ private struct MessageBubble: View {
             if outgoing {Spacer(minLength:30)}
             VStack(alignment:.leading,spacing:7) {
                 Text(outgoing ? "You":provider).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                Text(visible).accessibilityIdentifier("message-"+message.id).font(visible.contains("```") ? .system(.body,design:.monospaced):.body).textSelection(.enabled)
+                MessageBody(text:visible,outgoing:outgoing,image:image).accessibilityIdentifier("message-"+message.id)
                 if long {HStack {Button(expanded ? "Show less":"Expand message") {expanded.toggle()};Button("Copy full text") {UIPasteboard.general.string=message.text}}.font(.caption)}
             }.padding(16).background(outgoing ? Color.mine:.panel,in:.rect(cornerRadius:20))
+                .overlay {if found {RoundedRectangle(cornerRadius:20).strokeBorder(Color.iris,lineWidth:2)}}
             if !outgoing {Spacer(minLength:20)}
         }
     }

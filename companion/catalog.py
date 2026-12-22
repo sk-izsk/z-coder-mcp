@@ -17,6 +17,7 @@ import time
 import uuid
 
 from companion.questions import extract_questions
+from companion.steps import extract
 
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 MAX_LINE = 4 * 1024 * 1024
@@ -227,6 +228,10 @@ class Catalog:
             CREATE TABLE IF NOT EXISTS telemetry(
               provider TEXT NOT NULL, session TEXT NOT NULL, request TEXT NOT NULL, payload TEXT NOT NULL,
               PRIMARY KEY(provider,session,request));
+            CREATE TABLE IF NOT EXISTS steps(
+              provider TEXT NOT NULL, session TEXT NOT NULL, id TEXT NOT NULL, after INTEGER NOT NULL, payload TEXT NOT NULL,
+              PRIMARY KEY(provider,session,id));
+            CREATE INDEX IF NOT EXISTS step_page ON steps(provider,session,after);
             CREATE TABLE IF NOT EXISTS visibility(
               device TEXT NOT NULL, provider TEXT NOT NULL, session TEXT NOT NULL, hidden INTEGER NOT NULL,
               PRIMARY KEY(device,provider,session));
@@ -291,7 +296,7 @@ class Catalog:
                 damaged = bool(old["damaged"]) if old and not reset else False
                 offset, line_number = (0, 0) if old is None or reset else (old["offset"], old["line"])
                 if reset:
-                    for table in ("messages", "questions", "telemetry"):
+                    for table in ("messages", "questions", "telemetry", "steps"):
                         db.execute(f"DELETE FROM {table} WHERE provider=? AND session=?", (source.provider, source.session_id))
                 handle.seek(offset)
                 imported = 0
@@ -326,6 +331,7 @@ class Catalog:
                         imported += 1
                     self._metadata(db, source, row, line_number)
                     self._questions(db, source, row)
+                    self._steps(db, source, row)
                     line_number += 1; offset = handle.tell()
                 handle.seek(0)
                 new_prefix = hashlib.sha256(handle.read(min(1024, offset))).hexdigest()
@@ -368,6 +374,17 @@ class Catalog:
                 db.execute("INSERT INTO telemetry VALUES(?,?,?,?) ON CONFLICT(provider,session,request) DO UPDATE SET payload=excluded.payload",
                            (source.provider, source.session_id, msg["id"], json.dumps(value)))
 
+    def _steps(self, db, source, row):
+        new, results = extract(source.provider, row, source.session_id)
+        key = (source.provider, source.session_id)
+        if new:
+            after = db.execute("SELECT COALESCE(MAX(sequence),0) FROM messages WHERE provider=? AND session=?", key).fetchone()[0]
+            db.executemany("INSERT OR IGNORE INTO steps VALUES(?,?,?,?,?)", [(*key, step["id"], after, json.dumps(step)) for step in new])
+        for result in results:
+            row = db.execute("SELECT payload FROM steps WHERE provider=? AND session=? AND id=?", (*key, result["id"])).fetchone()
+            if row:
+                db.execute("UPDATE steps SET payload=? WHERE provider=? AND session=? AND id=?", (json.dumps({**json.loads(row[0]), **result}), *key, result["id"]))
+
     def _questions(self, db, source, row):
         rows = _question_rows(source.provider, row, source.session_id)
         if not rows:
@@ -403,6 +420,12 @@ class Catalog:
         with self.db() as db:
             return {r[0] for r in db.execute("SELECT provider||':'||session FROM chat_prefs WHERE muted=1")}
 
+    def around(self, provider, sid, sequence, limit=50):
+        """The page cursor that puts this message in the middle."""
+        with self.db() as db:
+            row = db.execute("SELECT sequence FROM messages WHERE provider=? AND session=? AND sequence>? ORDER BY sequence LIMIT 1 OFFSET ?", (provider, sid, sequence, limit // 2)).fetchone()
+        return row[0] if row else None
+
     def page(self, provider, sid, before=None, limit=50):
         if not 1 <= limit <= 200 or (before is not None and (not isinstance(before, int) or before < 0)):
             raise ValueError("Invalid history page")
@@ -420,6 +443,9 @@ class Catalog:
             more=len(candidates)>len(rows)
             messages = [{"id": f"{r['provider']}:{r['session']}:{r['sequence']}", "role": r["role"], "text": r["text"],
                          "timestamp": r["timestamp"], "sequence": r["sequence"]} for r in reversed(rows)]
+            # Work done before the first message belongs to the page that has no earlier one.
+            first, last = (messages[0]["sequence"] if more else 0, messages[-1]["sequence"] if before is not None else 2 ** 62) if messages else (0, 2 ** 62)
+            steps = [{**json.loads(r[1]), "after": r[0]} for r in db.execute("SELECT after,payload FROM steps WHERE provider=? AND session=? AND after BETWEEN ? AND ? ORDER BY rowid DESC LIMIT 300", (provider, sid, first, last))][::-1]
             questions = [json.loads(r[0]) for r in db.execute("SELECT payload FROM questions WHERE provider=? AND session=?", (provider, sid))]
             state = db.execute("SELECT so.offset,so.damaged,s.path FROM sources so JOIN sessions s ON s.provider=so.provider AND s.id=so.id WHERE so.provider=? AND so.id=?", (provider, sid)).fetchone()
             try:
@@ -438,14 +464,16 @@ class Catalog:
                 try:growing=time.time()-Path(state["path"]).stat().st_mtime<120
                 except (OSError,TypeError):growing=False
                 if abs(time.time()-activity_stamp)<900 or growing:activity_state=activity.get("state","unknown")
-            return {"messages": messages, "questions": questions, "activity":activity_state,"outcome":activity.get("outcome"),"outcomeAt":activity.get("observedAt"),"partial": partial, "truncated": more,
+            return {"messages": messages, "steps": steps, "questions": questions, "activity":activity_state,"outcome":activity.get("outcome"),"outcomeAt":activity.get("observedAt"),"partial": partial, "truncated": more,
                     "streamId": f"{provider}:{sid}:{generation[0]}" if generation else None,
                     "nextBefore": messages[0]["sequence"] if more and messages else None}
 
-    def list(self, query="", provider=None, before=None, limit=50, device="default", include_hidden=False):
+    def list(self, query="", provider=None, before=None, limit=50, device="default", include_hidden=False, only=None):
         if provider not in (None, "claude", "codex") or not 1 <= limit <= 200:
             raise ValueError("Invalid conversation query")
         conditions = []; values = []
+        if only:
+            conditions.append("s.provider=? AND s.id=?"); values += only; include_hidden = True
         if provider:
             conditions.append("s.provider=?"); values.append(provider)
         if not include_hidden:
@@ -510,6 +538,19 @@ class Catalog:
     def telemetry(self, provider, sid):
         with self.db() as db:
             return [json.loads(r[0]) for r in db.execute("SELECT payload FROM telemetry WHERE provider=? AND session=? AND request != 'activity'", (provider, sid))]
+
+    def search(self, query, device="default", limit=50):
+        """Messages from every visible chat, newest first."""
+        words = query.split()[:12]
+        if not words or len(query) > 500 or not any(c.isalnum() for c in query):
+            raise ValueError("Enter a word to search for.")
+        expression = " AND ".join('"' + word.replace('"', '""') + '"*' for word in words)
+        with self.db() as db:
+            rows = db.execute("SELECT m.sequence,m.role,m.timestamp,s.provider,s.id,s.title,s.cwd,s.updated," + PREFS + ",snippet(message_search,0,'','','…',28) AS snippet FROM message_search f "
+                "JOIN messages m ON m.sequence=f.rowid JOIN sessions s ON s.provider=m.provider AND s.id=m.session LEFT JOIN chat_prefs p ON p.provider=s.provider AND p.session=s.id "
+                "WHERE message_search MATCH ? AND NOT EXISTS(SELECT 1 FROM visibility v WHERE v.device=? AND v.provider=s.provider AND v.session=s.id AND v.hidden=1) ORDER BY m.sequence DESC LIMIT ?", (expression, device, limit)).fetchall()
+        return [{"sessionKey": r["provider"] + ":" + r["id"], "provider": r["provider"], "title": renamed(r)["title"], "project": Path(r["cwd"]).name, "sequence": r["sequence"],
+                 "role": r["role"], "timestamp": r["timestamp"], "snippet": r["snippet"]} for r in rows]
 
     def search_messages(self, provider, sid, query, limit=50):
         words = query.split()[:12]

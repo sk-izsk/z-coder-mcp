@@ -14,7 +14,7 @@ import threading
 import uuid
 from urllib.parse import urlsplit, parse_qs
 
-from companion import presence
+from companion import changes, presence
 from companion.account_usage import CodexUsageReader, AccountChanged
 from companion.health import addresses, reachable
 from companion.liveness import announce
@@ -194,6 +194,11 @@ def handler(app, allowed_hosts):
                 temporary.write_text(json.dumps(record));os.chmod(temporary,0o600);temporary.replace(receipt)
                 threading.Thread(target=app.usage_collector.collect,daemon=True).start()
                 return self.respond(200,record)
+            if path == "/api/search" and self.command == "GET" and app.runtime:
+                query = parse_qs(parsed.query, keep_blank_values=True)
+                if set(query) != {"query"} or len(query["query"]) != 1: raise Problem(400, "Enter a word to search for.")
+                try: return self.respond(200, {"results": app.runtime.catalog.search(query["query"][0], device)})
+                except ValueError as error: raise Problem(400, str(error))
             if path == "/api/usage" and self.command == "GET":
                 return self.respond(200, load_usage(app.directory / "account-usage.json"))
             if path in ("/api/downloads/android", "/api/downloads/ipad") and self.command == "GET" and not parsed.query:
@@ -203,6 +208,10 @@ def handler(app, allowed_hosts):
                     raise Problem(404, "This test build has not been packaged yet.")
                 return self.respond(200, artifact.read_bytes(), "application/octet-stream")
             parts = path.split("/")
+            if len(parts) == 4 and parts[1:3] == ["api", "sessions"] and self.command == "GET" and app.runtime:
+                found = app.list_sessions(device=device, only=parts[3].split(":", 1))["sessions"] if ":" in parts[3] else []
+                if not found: raise Problem(404, "Conversation not found on this computer.")
+                return self.respond(200, found[0])
             if len(parts) == 5 and parts[1:3] == ["api", "sessions"] and app.runtime:
                 session = app.session(parts[3])
                 if parts[4] == "details" and self.command == "GET":
@@ -214,6 +223,14 @@ def handler(app, allowed_hosts):
                         cost=app.thread_costs.get(session["id"])
                         if cost:details["cost"]=cost
                     return self.respond(200, details)
+                if parts[4] in ("changes", "image") and self.command == "GET":
+                    if app.is_protected(session): raise Problem(403, "Files of this protected project stay on the Mac.")
+                    if parts[4] == "changes": return self.respond(200, changes.report(session["workspace"]))
+                    asked = parse_qs(parsed.query).get("path", [""])[0]
+                    uploads = [app.attachments.root / i for i in app.attachments.ready(parts[3])]
+                    found = changes.image(asked if asked.startswith("/") else Path(session["workspace"]) / asked, [session["workspace"], *uploads]) if asked else None
+                    if not found: raise Problem(404, "This image is not available.")
+                    return self.respond(200, *found)
                 if parts[4] in ("read", "visibility", "prefs") and self.command == "POST":
                     body = self.body()
                     try:
@@ -251,11 +268,15 @@ def handler(app, allowed_hosts):
                 key = parts[3]
                 if self.command == "GET":
                     query = parse_qs(parsed.query, keep_blank_values=True)
-                    if set(query) - {"before", "limit"} or any(len(v) != 1 for v in query.values()):
+                    if set(query) - {"before", "limit", "around"} or any(len(v) != 1 for v in query.values()):
                         raise Problem(400, "Invalid history cursor.")
                     try:
                         before = int(query["before"][0]) if "before" in query else None
                         limit = int(query.get("limit", ["200"])[0])
+                        around = int(query["around"][0]) if "around" in query else None
+                        if around is not None:
+                            if not 0 <= around < 2 ** 63 or not app.runtime: raise ValueError()
+                            before = app.runtime.catalog.around(*key.split(":", 1), around, limit)
                         if not 1 <= limit <= 200 or (before is not None and not 0 <= before < 2 ** 63):
                             raise ValueError()
                     except ValueError:

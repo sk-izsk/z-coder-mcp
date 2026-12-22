@@ -92,6 +92,19 @@ internal suspend fun request(connection: BridgeConnection, path: String, body: S
     } finally { http.disconnect() }
 }
 
+/** An image the Mac agreed to show, no larger than the screen needs. */
+internal suspend fun requestImage(connection:BridgeConnection,path:String,deviceId:String):android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+    val http=URL(connection.baseUrl+path).openConnection() as HttpURLConnection
+    try {
+        http.connectTimeout=8000;http.readTimeout=20000;http.instanceFollowRedirects=false
+        http.setRequestProperty("Authorization","Bearer ${connection.token}");http.setRequestProperty("X-ZCoder-Device",deviceId)
+        if(http.responseCode!=200 || http.contentLengthLong>10*1024*1024) return@withContext null
+        val data=http.inputStream.use {it.readBytes()}
+        val size=android.graphics.BitmapFactory.Options().apply {inJustDecodeBounds=true};android.graphics.BitmapFactory.decodeByteArray(data,0,data.size,size)
+        android.graphics.BitmapFactory.decodeByteArray(data,0,data.size,android.graphics.BitmapFactory.Options().apply {inSampleSize=maxOf(1,maxOf(size.outWidth,size.outHeight)/1600)})
+    } finally {http.disconnect()}
+}
+
 /** A Mac changes address with its network. Ask each one it has reported; its identity must match. */
 internal suspend fun relocate(id:String,link:String,addresses:List<String>,deviceId:String):String? {
     for(address in addresses) {
@@ -118,6 +131,9 @@ internal data class SavedComputer(val id:String,val name:String,val link:String,
 
 data class DraftFile(val id:String,val name:String,val path:String,val size:Long,val status:String="uploading",val progress:Float=0f)
 
+/** Text and files another app handed over, waiting for the user to pick a chat. */
+data class SharedDraft(val text:String,val files:List<android.net.Uri>)
+
 data class ComputerProfile(val id: String, val name: String, val status: String = "reconnecting")
 
 data class BridgeUiState(
@@ -127,6 +143,8 @@ data class BridgeUiState(
     val snapshot: BridgeSnapshot? = null, val online: Boolean = false, val connecting: Boolean = false,
     val keyRejected: Boolean = false, val error: String? = null, val historyError: String? = null,
     val activeKey: String? = null, val history: BridgeHistory? = null,
+    val steps:List<BridgeStep> = emptyList(),val focus:Long?=null,val hits:List<MessageHit> = emptyList(),val changes:ProjectChanges?=null,
+    val byProject:Boolean=false,val prompts:List<String> = emptyList(),val share:SharedDraft?=null,
     val messages: List<BridgeMessage> = emptyList(), val nextBefore: Long? = null,
     val loadingHistory: Boolean = false, val sending: Boolean = false, val delivery: String? = null,
     val hidden: Set<String> = emptySet(), val drafts: Map<String, String> = emptyMap(),
@@ -179,6 +197,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             mutable.value=mutable.value.copy(files=restored)
         }
         runCatching {val savedDrafts=org.json.JSONObject(vault.get("drafts") ?: "{}");mutable.value=mutable.value.copy(drafts=savedDrafts.keys().asSequence().associateWith {savedDrafts.getString(it)})}
+        mutable.value=mutable.value.copy(byProject=prefs.getBoolean("byProject",false),prompts=org.json.JSONArray(prefs.getString("prompts","[]")).let {rows->(0 until rows.length()).map(rows::getString)})
         runCatching {SavedComputer.all(vault).forEach {saved[it.id]=it}}
         mutable.value=mutable.value.copy(computers=saved.values.map {ComputerProfile(it.id,it.name)})
         val initial=(saved[prefs.getString("selectedComputer",null)] ?: saved.values.firstOrNull())?.link ?: vault.get("connection")
@@ -250,14 +269,20 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     fun disconnect() {
         poll?.cancel(); epoch++; activeEpoch++; connection = null
         saved.remove(mutable.value.selectedComputer);runCatching {saveProfiles()}
-        mutable.value = BridgeUiState(inboxes=mutable.value.inboxes.filterKeys {it in saved},computers=saved.values.map {ComputerProfile(it.id,it.name)},hidden = mutable.value.hidden, uncertainKeys = mutable.value.uncertainKeys,drafts=mutable.value.drafts,files=mutable.value.files)
+        mutable.value = BridgeUiState(inboxes=mutable.value.inboxes.filterKeys {it in saved},computers=saved.values.map {ComputerProfile(it.id,it.name)},byProject=mutable.value.byProject,prompts=mutable.value.prompts,hidden = mutable.value.hidden, uncertainKeys = mutable.value.uncertainKeys,drafts=mutable.value.drafts,files=mutable.value.files)
         saved.keys.firstOrNull()?.let {switchComputer(it)}
     }
     fun retry() { viewModelScope.launch { refresh(); refreshHistory() } }
     fun search(query: String, provider: String) {
         searchQuery = query.take(500); searchProvider = provider; searchEpoch++
-        mutable.value=mutable.value.copy(snapshot=mutable.value.snapshot?.copy(sessions=emptyList(),nextCursor=null))
-        searchJob?.cancel(); searchJob = viewModelScope.launch { delay(250); refresh() }
+        mutable.value=mutable.value.copy(snapshot=mutable.value.snapshot?.copy(sessions=emptyList(),nextCursor=null),hits=emptyList())
+        searchJob?.cancel(); searchJob = viewModelScope.launch {
+            delay(250); refresh()
+            val current=connection ?: return@launch;val asked=searchEpoch
+            val hits=if(searchQuery.isBlank()) emptyList() else try {BridgeCodec.hits(call(current,"/api/search?query="+URLEncoder.encode(searchQuery,"UTF-8")))}
+                catch(cancel:CancellationException) {throw cancel} catch(_:Exception) {emptyList()}
+            if(asked==searchEpoch) mutable.value=mutable.value.copy(hits=hits.filter {provider=="All" || it.provider==provider.lowercase()})
+        }
     }
     fun moreChats() {
         val cursor = mutable.value.snapshot?.nextCursor ?: return
@@ -416,12 +441,25 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             false
         }
     }
-    fun select(key: String?) {
+    /** `at` opens the chat at that message instead of the newest one. */
+    fun select(key: String?, at:Long?=null) {
         activeEpoch++
-        mutable.value = mutable.value.copy(activeKey = key, history = null, messages = emptyList(), nextBefore = null,
+        mutable.value = mutable.value.copy(activeKey = key, history = null, messages = emptyList(), steps = emptyList(), focus = at, changes = null, nextBefore = null,
             historyError = null, delivery = null, loadingHistory = key != null, details = null, viewingEarlier = false, hasNewer = false,
             activeSession = mutable.value.snapshot?.sessions?.find { it.key == key })
-        if (key != null) viewModelScope.launch { refreshHistory() }
+        if (key != null) viewModelScope.launch {
+            // A chat opened from search, the inbox or an alert may not be in the loaded list.
+            if(mutable.value.activeSession==null) {
+                val current=connection;val found=try {BridgeCodec.session(call(current!!,"/api/sessions/$key"))} catch(cancel:CancellationException) {throw cancel} catch(_:Exception) {null}
+                if(mutable.value.activeKey==key) {if(found==null) {select(null);mutable.value=mutable.value.copy(inboxNote="That chat could not be opened.");return@launch};mutable.value=mutable.value.copy(activeSession=found)}
+            }
+            refreshHistory()
+        }
+        mutable.value.share?.takeIf {key!=null}?.let {shared->
+            mutable.value=mutable.value.copy(share=null)
+            if(shared.text.isNotBlank()) draft(listOf(draftFor(key!!),shared.text).filter(String::isNotBlank).joinToString("\n"))
+            shared.files.forEach(::attach)
+        }
     }
     private suspend fun refreshHistory(before: Long? = null) {
         val current = connection ?: return
@@ -429,19 +467,21 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         if (!mutable.value.online) return
         val attempt = epoch; val selection = activeEpoch
         try {
-            val suffix = if (before == null) "?limit=50" else "?limit=50&before=$before"
+            val jump=mutable.value.focus?.takeIf {mutable.value.history==null}
+            val suffix = if(jump!=null) "?limit=50&around=$jump" else if (before == null) "?limit=50" else "?limit=50&before=$before"
             val history = BridgeCodec.history(call(current, "/api/sessions/$key/messages$suffix"))
             if (attempt != epoch || selection != activeEpoch) return
             val old = mutable.value
             val reset = old.history != null && old.history.streamId != history.streamId
             val base = if (reset) emptyList() else old.messages
             val combined = (base + history.messages).associateBy { it.id }.values.sortedBy { it.sequence }
+            val steps=((if(before!=null) history.steps+old.steps else old.steps+history.steps).takeUnless {reset} ?: history.steps).associateBy {it.id}+history.steps.associateBy {it.id}
             val merged = when { before != null -> BridgeCodec.window(combined,true)
                 old.viewingEarlier && !reset -> base.map { message -> history.messages.find { it.id == message.id } ?: message }
                 else -> BridgeCodec.window(combined,false) }
-            mutable.value = old.copy(messages = merged, history = if (before == null || reset) history else old.history,
+            mutable.value = old.copy(messages = merged, steps = steps.values.toList(), viewingEarlier = old.viewingEarlier || jump!=null, history = if (before == null || reset) history else old.history,
                 nextBefore = when { reset || before != null || old.messages.isEmpty() -> history.nextBefore; !old.viewingEarlier && combined.size>merged.size -> merged.firstOrNull()?.sequence; else -> old.nextBefore },
-                hasNewer = old.viewingEarlier && (history.messages.lastOrNull()?.sequence ?: 0) > (merged.lastOrNull()?.sequence ?: 0),
+                hasNewer = (old.viewingEarlier || jump!=null) && (history.messages.lastOrNull()?.sequence ?: 0) > (merged.lastOrNull()?.sequence ?: 0),
                 historyError = null, loadingHistory = false)
         } catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) {
@@ -451,7 +491,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
     fun older() { mutable.value.nextBefore?.let { before -> mutable.value = mutable.value.copy(viewingEarlier = true); viewModelScope.launch { refreshHistory(before) } } }
-    fun latest() { mutable.value = mutable.value.copy(messages = emptyList(), nextBefore = null, viewingEarlier = false, hasNewer = false); viewModelScope.launch { refreshHistory() } }
+    fun latest() { mutable.value = mutable.value.copy(focus = null, messages = emptyList(), nextBefore = null, viewingEarlier = false, hasNewer = false); viewModelScope.launch { refreshHistory() } }
     fun markRead(sequence: Long) {
         val key = mutable.value.activeKey ?: return; val current = connection ?: return
         viewModelScope.launch { try { call(current, "/api/sessions/$key/read", BridgeCodec.read(sequence)) } catch (_: Exception) { } }
@@ -538,6 +578,24 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         val key=mutable.value.activeKey ?: return;val scope="${mutable.value.selectedComputer}:$key"
         mutable.value=mutable.value.copy(drafts=mutable.value.drafts+(scope to text.take(8000)));saveDrafts()
     }
+    private val images=object:android.util.LruCache<String,android.graphics.Bitmap>(32*1024*1024) {override fun sizeOf(key:String,value:android.graphics.Bitmap)=value.byteCount}
+    suspend fun image(path:String):android.graphics.Bitmap? {
+        val key=mutable.value.activeKey ?: return null;val current=connection ?: return null
+        return images.get(key+path) ?: try {requestImage(current,"/api/sessions/$key/image?path="+URLEncoder.encode(path,"UTF-8"),deviceId)?.also {images.put(key+path,it)}}
+            catch(cancel:CancellationException) {throw cancel} catch(_:Exception) {null}
+    }
+    fun loadChanges() {
+        val current=connection ?: return;val key=mutable.value.activeKey ?: return
+        viewModelScope.launch {
+            val next=try {BridgeCodec.changes(call(current,"/api/sessions/$key/changes"))} catch(cancel:CancellationException) {throw cancel}
+                catch(error:Exception) {ProjectChanges(false,(error as? BridgeHttpError)?.message ?: "Couldn’t load the changed files. Check the connection.")}
+            if(mutable.value.activeKey==key) mutable.value=mutable.value.copy(changes=next)
+        }
+    }
+    fun groupByProject(on:Boolean) {prefs.edit().putBoolean("byProject",on).apply();mutable.value=mutable.value.copy(byProject=on)}
+    /** shortcut: saved prompts live on this device; move them to the Mac if they should follow the user to an iPad. */
+    fun setPrompts(prompts:List<String>) {prefs.edit().putString("prompts",org.json.JSONArray(prompts).toString()).apply();mutable.value=mutable.value.copy(prompts=prompts)}
+    fun share(draft:SharedDraft?) {mutable.value=mutable.value.copy(share=draft)}
     fun hide(key: String) {
         val hidden = mutable.value.hidden + "${mutable.value.snapshot?.computer?.id}:$key"
         prefs.edit().putStringSet("hidden", hidden).apply(); mutable.value = mutable.value.copy(hidden = hidden)

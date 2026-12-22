@@ -32,6 +32,7 @@ struct RootView: View {
         }
         .onChange(of:phase) {_,value in store.setForeground(value == .active)}
         .onChange(of:store.selectedComputer) {old,_ in if old != nil {openChat=nil}}
+        .onChange(of:openChat) {_,key in if let key,store.activeKey != key {store.select(key)}}
         .onChange(of:store.notificationUsage) {_,_ in tab = .usage}
         .onChange(of:store.notificationChat) {_,key in if let key {tab = .chats;openChat=key;store.notificationChat=nil}}
         .onOpenURL {url in
@@ -55,7 +56,7 @@ struct RootView: View {
                 NavigationStack {
                     if let openChat {
                         if let chat=store.snapshot?.sessions.first(where:{$0.key==openChat}) ?? store.activeSession.flatMap({$0.key==openChat ? $0:nil}) {ChatView(store:store,chat:chat).id(openChat)}
-                        else {ContentUnavailableView("This chat isn’t loaded yet",systemImage:"bubble.left",description:Text("Search for it in Chats once history finishes loading."))}
+                        else {ContentUnavailableView("Opening this chat",systemImage:"bubble.left",description:Text("If it doesn’t open, it may no longer be on your Mac."))}
                     } else {ContentUnavailableView("Choose a chat",systemImage:"bubble.left.and.text.bubble.right").background(PageBackground())}
                 }
             }

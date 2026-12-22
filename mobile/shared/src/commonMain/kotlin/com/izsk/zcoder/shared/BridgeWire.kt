@@ -57,8 +57,17 @@ class BridgeConnection(val baseUrl: String, val token: String) {
 @Serializable data class BridgeHistory(
     val messages: List<BridgeMessage>, val questions: List<BridgeRequest> = emptyList(),
     val partial: Boolean = false, val truncated: Boolean = false, val nextBefore: Long? = null,
-    val streamId: String? = null, val activity:String="unknown",
+    val streamId: String? = null, val activity:String="unknown",val steps:List<BridgeStep> = emptyList(),
 )
+/** Something the assistant did after the message with sequence `after`. */
+@Serializable data class BridgeStep(val id:String,val kind:String,val title:String="",val detail:String="",val status:String="done",
+    val passed:Int?=null,val failed:Int?=null,val result:String="",val after:Long=0) {
+    val verb:String get()=when(kind) {"command"->if(status=="running") "Running" else "Ran";"edit"->"Edited";"read"->"Read";"search"->"Searched for";"web"->"Looked up";else->"Used"}
+}
+@Serializable data class MessageHit(val sessionKey:String,val provider:String,val title:String,val project:String="",val sequence:Long,val role:String="",val timestamp:String?=null,val snippet:String="")
+@Serializable private data class HitList(val results:List<MessageHit>)
+@Serializable data class ChangedFile(val path:String,val status:String="changed",val added:Int=0,val removed:Int=0,val diff:String="",val note:String="")
+@Serializable data class ProjectChanges(val available:Boolean,val reason:String="",val branch:String="",val files:List<ChangedFile> = emptyList(),val truncated:Boolean=false)
 @Serializable data class BridgeReceipt(
     val status: String, val commandId: String? = null, val deliveryConfirmed: Boolean = false,
     val message: String? = null, val requestId: String? = null,
@@ -161,6 +170,19 @@ object BridgeCodec {
     fun alertText(kind:String):String = when(kind) {
         "question"->"A question needs your answer";"approval"->"A request needs your permission";"failed"->"A task stopped with an error"
         "finished"->"A task finished";"message"->"New message";else->"Usage changed"
+    }
+    @Throws(Exception::class) fun session(value:String):BridgeSession = json.decodeFromString(value)
+    @Throws(Exception::class) fun hits(value:String):List<MessageHit> = json.decodeFromString<HitList>(value).results
+    @Throws(Exception::class) fun changes(value:String):ProjectChanges = json.decodeFromString(value)
+    /** One line for a run of activity, ending with the latest test result. */
+    fun stepSummary(steps:List<BridgeStep>):String {
+        fun count(n:Int,one:String,many:String)="$n ${if(n==1) one else many}"
+        val by=steps.groupBy {it.kind};val parts=mutableListOf<String>()
+        by["command"]?.let {parts+="ran "+count(it.size,"command","commands")};by["edit"]?.let {parts+="edited "+count(it.distinctBy {s->s.title}.size,"file","files")}
+        by["read"]?.let {parts+="read "+count(it.distinctBy {s->s.title}.size,"file","files")};by["search"]?.let {parts+="searched "+count(it.size,"time","times")}
+        by["web"]?.let {parts+="looked up "+count(it.size,"page","pages")};by["tool"]?.let {parts+="used "+count(it.size,"tool","tools")}
+        val tests=steps.lastOrNull {it.passed!=null}?.let {if((it.failed ?: 0)>0) " ${count(it.failed!!,"test","tests")} failed." else " ${count(it.passed!!,"test","tests")} passed."}.orEmpty()
+        return parts.joinToString(", ").replaceFirstChar {it.uppercase()}+"."+tests
     }
     @Throws(Exception::class) fun inbox(value:String):BridgeInbox = json.decodeFromString(value)
     fun read(sequence: Long): String = json.encodeToString(ReadCommand(sequence))

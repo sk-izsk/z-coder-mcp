@@ -77,6 +77,15 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
     var health:BridgeHealth?
     var devices:[PairedDevice]=[]
     var alerts:AlertSettings?
+    var steps:[BridgeStep]=[]
+    /// The message a search hit pointed at.
+    var focus:Int64?
+    var hits:[MessageHit]=[]
+    var changes:ProjectChanges?
+    var byProject=UserDefaults.standard.bool(forKey:"byProject") {didSet {UserDefaults.standard.set(byProject,forKey:"byProject")}}
+    /// shortcut: saved prompts live on this device; move them to the Mac if they should follow the user.
+    var prompts=UserDefaults.standard.stringArray(forKey:"prompts") ?? [] {didSet {UserDefaults.standard.set(prompts,forKey:"prompts")}}
+    @ObservationIgnored private let images=NSCache<NSString,UIImage>()
     var hidden:Set<String>
     var uncertainKeys:Set<String>
     @ObservationIgnored private var connection:BridgeConnection?
@@ -289,15 +298,22 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
     func clearRecent() async {for (id,inbox) in inboxes where !inbox.recent.isEmpty {await change(id,"/api/inbox/dismiss",["sequences":inbox.recent.map {$0.sequence}])}}
     private func json(_ value:[String:Any]) throws -> String {String(data:try JSONSerialization.data(withJSONObject:value),encoding:.utf8)!}
     func retry() async {_=await refresh(); await refreshHistory()}
-    func select(_ key:String?) {
-        selectionEpoch += 1; activeKey=key; selectedSession=snapshot?.sessions.first {$0.key==key}; history=nil; messages=[]; nextBefore=nil; delivery=nil; historyError=nil; loadingHistory=key != nil;viewingEarlier=false;hasNewer=false;details=nil
-        if key != nil {Task {await refreshHistory()}}
+    /// `at` opens the chat at that message instead of the newest one.
+    func select(_ key:String?,at:Int64?=nil) {
+        selectionEpoch += 1; activeKey=key; focus=at; steps=[]; changes=nil; selectedSession=snapshot?.sessions.first {$0.key==key}; history=nil; messages=[]; nextBefore=nil; delivery=nil; historyError=nil; loadingHistory=key != nil;viewingEarlier=false;hasNewer=false;details=nil
+        guard let key else {return}
+        Task {
+            // A chat opened from search, the inbox or an alert may not be in the loaded list.
+            if selectedSession==nil,let connection,let found=(try? await request(connection,"/api/sessions/\(key)")).flatMap({try? BridgeCodec.shared.session(value:$0)}),activeKey==key {selectedSession=found}
+            await refreshHistory()
+        }
     }
     func refreshHistory(before:Int64?=nil) async {
         guard let connection, let key=activeKey, online else {return}
         let attempt=epoch; let selection=selectionEpoch
         do {
-            let suffix=before.map {"?limit=50&before=\($0)"} ?? "?limit=50"
+            let jump=history==nil ? focus:nil
+            let suffix=jump.map {"?limit=50&around=\($0)"} ?? before.map {"?limit=50&before=\($0)"} ?? "?limit=50"
             let text=try await request(connection,"/api/sessions/\(key)/messages\(suffix)")
             let page=try BridgeCodec.shared.history(value:text)
             guard attempt==epoch, selection==selectionEpoch, !Task.isCancelled else {return}
@@ -310,7 +326,14 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
             if before != nil {messages=BridgeCodec.shared.window(messages:combined,keepOldest:true)}
             else if viewingEarlier && !reset {messages=base.map {old in page.messages.first {$0.id==old.id} ?? old}}
             else {messages=BridgeCodec.shared.window(messages:combined,keepOldest:false)}
+            if reset {steps=page.steps}
+            else {
+                let fresh=Dictionary(page.steps.map {($0.id,$0)},uniquingKeysWith:{_,new in new});let known=Set(steps.map(\.id))
+                let kept=steps.map {fresh[$0.id] ?? $0},added=page.steps.filter {!known.contains($0.id)}
+                steps=before==nil ? kept+added:added+kept
+            }
             if before==nil || reset {history=page}
+            if jump != nil {viewingEarlier=true}
             if before != nil || wasEmpty || reset {nextBefore=page.nextBefore?.int64Value}
             else if !viewingEarlier && combined.count>messages.count {nextBefore=messages.first?.sequence}
             hasNewer=viewingEarlier && (page.messages.last?.sequence ?? 0)>(messages.last?.sequence ?? 0)
@@ -324,7 +347,23 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
         }
     }
     func older() async {if let nextBefore {viewingEarlier=true;await refreshHistory(before:nextBefore)}}
-    func latest() async {messages=[];nextBefore=nil;viewingEarlier=false;hasNewer=false;await refreshHistory()}
+    func latest() async {focus=nil;messages=[];nextBefore=nil;viewingEarlier=false;hasNewer=false;await refreshHistory()}
+    func image(_ path:String) async -> UIImage? {
+        guard let connection,let key=activeKey,let encoded=path.addingPercentEncoding(withAllowedCharacters:.alphanumerics) else {return nil}
+        if let known=images.object(forKey:(key+path) as NSString) {return known}
+        var request=URLRequest(url:URL(string:connection.baseUrl+"/api/sessions/\(key)/image?path="+encoded)!,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:20)
+        request.setValue("Bearer \(connection.token)",forHTTPHeaderField:"Authorization");request.setValue(deviceID,forHTTPHeaderField:"X-ZCoder-Device")
+        guard let (data,response)=try? await session.data(for:request,delegate:redirects),(response as? HTTPURLResponse)?.statusCode==200,data.count<=10*1024*1024,
+              let image=await UIImage(data:data)?.byPreparingThumbnail(ofSize:CGSize(width:1600,height:1600)) else {return nil}
+        images.setObject(image,forKey:(key+path) as NSString,cost:Int(image.size.width*image.size.height*4));return image
+    }
+    func loadChanges(_ key:String) async {
+        guard let connection else {return}
+        let next:ProjectChanges
+        do {next=try BridgeCodec.shared.changes(value:try await request(connection,"/api/sessions/\(key)/changes"))}
+        catch {next=ProjectChanges(available:false,reason:(error as? BridgeHTTPError)?.message ?? "Couldn’t load the changed files. Check the connection.",branch:"",files:[],truncated:false)}
+        if activeKey==key {changes=next}
+    }
     func hide(_ key:String) {
         hidden.insert("\(snapshot?.computer.id ?? ""):\(key)");UserDefaults.standard.set(Array(hidden),forKey:"hiddenChats")
         if let connection {Task {_=try? await request(connection,"/api/sessions/\(key)/visibility",body:BridgeCodec.shared.visibility(hidden:true))}}
@@ -472,8 +511,14 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
     }
     func search(_ query:String,provider:String) {
         searchQuery=String(query.prefix(500));searchProvider=provider;searchEpoch += 1;searchTask?.cancel()
+        hits=[]
         if let old=snapshot {snapshot=BridgeSnapshot(computer:old.computer,sessions:[],nextCursor:nil)}
-        searchTask=Task {do {try await Task.sleep(for:.milliseconds(250))} catch {return};_=await refresh()}
+        searchTask=Task {do {try await Task.sleep(for:.milliseconds(250))} catch {return}
+            _=await refresh();let asked=searchEpoch
+            guard let connection,!searchQuery.trimmingCharacters(in:.whitespaces).isEmpty,let words=searchQuery.addingPercentEncoding(withAllowedCharacters:.alphanumerics) else {return}
+            let found=(try? await request(connection,"/api/search?query="+words)).flatMap {try? BridgeCodec.shared.hits(value:$0)} ?? []
+            if asked==searchEpoch {hits=found.filter {searchProvider=="All" || $0.provider==searchProvider.lowercased()}}
+        }
     }
     func moreChats() async {
         guard let connection,let cursor=snapshot?.nextCursor,!loadingMoreChats else {return}

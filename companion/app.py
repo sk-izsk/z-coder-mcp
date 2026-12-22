@@ -265,10 +265,10 @@ class App:
             return {**enrolled,**(live or {})}
         return enrolled
 
-    def list_sessions(self, query="", provider=None, before=None, limit=50, device="default"):
+    def list_sessions(self, query="", provider=None, before=None, limit=50, device="default", only=None):
         if self.runtime:
             self.runtime.catalog.initialize_device(device)
-            rows, cursor = self.runtime.catalog.list(query, provider, before, limit, device)
+            rows, cursor = self.runtime.catalog.list(query, provider, before, limit, device, only=only)
             sessions = []
             for row in rows:
                 key = row["provider"] + ":" + row["id"]

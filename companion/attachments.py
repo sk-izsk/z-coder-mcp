@@ -69,6 +69,8 @@ class AttachmentStore:
             if digest!=row['sha']:raise ValueError('File checksum mismatch')
             with self.db() as db:db.execute('UPDATE uploads SET status=? WHERE id=?',('ready',row['id']));db.commit()
             return self.get(identifier,session)
+    def ready(self,session):
+        with self.db() as db:return [r[0] for r in db.execute("SELECT id FROM uploads WHERE session=? AND status='ready'",(session,))]
     def references(self,session,identifiers):
         if not isinstance(identifiers,list) or len(identifiers)>10 or len(set(identifiers))!=len(identifiers):raise ValueError('Choose at most ten attachments')
         lines=[]

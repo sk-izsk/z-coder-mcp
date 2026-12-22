@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.core.content.IntentCompat
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -28,7 +29,13 @@ class MainActivity : ComponentActivity() {
     private val permission=registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private var incomingChat by mutableStateOf<Pair<String,String?>?>(null)
     private var incomingLink by mutableStateOf<String?>(null)
+    private var incomingShare by mutableStateOf<SharedDraft?>(null)
     private fun accept(intent: Intent) {
+        if(intent.action==Intent.ACTION_SEND || intent.action==Intent.ACTION_SEND_MULTIPLE) {
+            val files=if(intent.action==Intent.ACTION_SEND) listOfNotNull(IntentCompat.getParcelableExtra(intent,Intent.EXTRA_STREAM,android.net.Uri::class.java)) else IntentCompat.getParcelableArrayListExtra(intent,Intent.EXTRA_STREAM,android.net.Uri::class.java).orEmpty()
+            // Only files another app shares. A file: address could point into this app's own storage.
+            incomingShare=SharedDraft(intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty().take(8000),files.filter {it.scheme=="content"}.take(10))
+        }
         intent.getStringExtra("computer")?.let {incomingChat=it to intent.getStringExtra("session")}
         val uri = intent.data
         if (uri?.scheme == "zcoder" && uri.host == "connect") incomingLink = uri.getQueryParameter("link")
@@ -40,7 +47,7 @@ class MainActivity : ComponentActivity() {
         accept(intent)
         if(Build.VERSION.SDK_INT>=33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
         setContent {ZCoderTheme {Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background) {
-            App(incomingLink,{incomingLink=null},incomingChat,{incomingChat=it})
+            App(incomingLink,{incomingLink=null},incomingChat,{incomingChat=it},incomingShare,{incomingShare=null})
         }}}
     }
 }
@@ -48,13 +55,15 @@ class MainActivity : ComponentActivity() {
 internal enum class Tab(val label:String,val icon:Int) {Inbox("Inbox",R.drawable.ic_inbox),Chats("Chats",R.drawable.ic_chats),Usage("Usage",R.drawable.ic_usage),Computers("Computers",R.drawable.ic_computers)}
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun App(incomingLink:String?,consumeLink:()->Unit,incomingChat:Pair<String,String?>?,setChat:(Pair<String,String?>?)->Unit,model:BridgeViewModel=viewModel()) {
+@Composable private fun App(incomingLink:String?,consumeLink:()->Unit,incomingChat:Pair<String,String?>?,setChat:(Pair<String,String?>?)->Unit,incomingShare:SharedDraft?,consumeShare:()->Unit,model:BridgeViewModel=viewModel()) {
     val state by model.state.collectAsStateWithLifecycle()
     var tab by rememberSaveable {mutableStateOf(Tab.Inbox)}
     var details by rememberSaveable {mutableStateOf(false)}
+    var changes by rememberSaveable {mutableStateOf(false)}
     var setup by rememberSaveable {mutableStateOf(false)}
     var settings by rememberSaveable {mutableStateOf(false)}
     LaunchedEffect(incomingLink) {incomingLink?.let {model.connect(it,true);consumeLink()}}
+    LaunchedEffect(incomingShare) {incomingShare?.let {model.select(null);model.share(it);tab=Tab.Chats;consumeShare()}}
     LaunchedEffect(incomingChat) {incomingChat?.let {if(state.selectedComputer!=it.first) model.switchComputer(it.first)}}
     LaunchedEffect(state.online,state.selectedComputer,incomingChat) {incomingChat?.let {
         if(state.online && state.selectedComputer==it.first) {
@@ -70,8 +79,9 @@ internal enum class Tab(val label:String,val icon:Int) {Inbox("Inbox",R.drawable
     }
     val chat=state.activeSession ?: state.snapshot?.sessions?.find {it.key==state.activeKey}
     val open=chat!=null && tab==Tab.Chats
-    LaunchedEffect(state.activeKey) {details=false}
-    BackHandler(open) {if(details) details=false else model.select(null)}
+    LaunchedEffect(state.activeKey) {details=false;changes=false}
+    val inside=details || changes
+    BackHandler(open) {if(inside) {details=false;changes=false} else model.select(null)}
     BackHandler(!open && tab!=Tab.Inbox) {if(settings && tab==Tab.Computers) settings=false else tab=Tab.Inbox}
 
     BoxWithConstraints {
@@ -90,14 +100,15 @@ internal enum class Tab(val label:String,val icon:Int) {Inbox("Inbox",R.drawable
                 topBar={TopAppBar(
                     title={
                         if(open) Column {
-                            Text(if(details) "Chat details" else chat.title,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)
+                            Text(if(details) "Chat details" else if(changes) "Changed files" else chat.title,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)
                             Text("${chat.providerName} in ${chat.project}",maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         } else Text(if(tab==Tab.Computers && settings) state.computers.find {it.id==state.selectedComputer}?.name ?: tab.label else tab.label,style=MaterialTheme.typography.headlineSmall)
                     },
-                    navigationIcon={if(open && (!wide || details)) GlyphButton(R.drawable.ic_back,"Back") {if(details) details=false else model.select(null)}
+                    navigationIcon={if(open && (!wide || inside)) GlyphButton(R.drawable.ic_back,"Back") {if(inside) {details=false;changes=false} else model.select(null)}
                         else if(tab==Tab.Computers && settings) GlyphButton(R.drawable.ic_back,"Back") {settings=false}},
                     actions={
-                        if(open && !details) GlyphButton(R.drawable.ic_info,"Chat details") {details=true;model.loadDetails()}
+                        if(open && !inside) GlyphButton(R.drawable.ic_changes,"Changed files") {changes=true}
+                        if(open && !inside) GlyphButton(R.drawable.ic_info,"Chat details") {details=true;model.loadDetails()}
                         if(tab==Tab.Computers) GlyphButton(R.drawable.ic_add,"Add a computer") {setup=true}
                     },
                     colors=TopAppBarDefaults.topAppBarColors(containerColor=MaterialTheme.colorScheme.background))},
@@ -115,9 +126,10 @@ internal enum class Tab(val label:String,val icon:Int) {Inbox("Inbox",R.drawable
                             Box(Modifier.width(360.dp)) {ChatList(state,model)}
                             VerticalDivider(color=MaterialTheme.colorScheme.outlineVariant)
                             if(chat==null) Quiet("Choose a chat to read it here.",Modifier.padding(32.dp))
-                            else if(details) ChatDiagnostics(state,chat,model) else Conversation(state,chat,model)
+                            else if(changes) Changes(state,model) else if(details) ChatDiagnostics(state,chat,model) else Conversation(state,chat,model)
                         }
                         chat==null->ChatList(state,model)
+                        changes->Changes(state,model)
                         details->ChatDiagnostics(state,chat,model)
                         else->Conversation(state,chat,model)
                     }
