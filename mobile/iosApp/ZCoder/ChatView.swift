@@ -26,7 +26,7 @@ struct ChatView: View {
                         if store.loadingHistory {ProgressView().frame(maxWidth:.infinity)}
                         if store.history?.partial==true {Text("Some transcript data is incomplete or still syncing.").font(.caption).foregroundStyle(.secondary)}
                         ForEach(store.messages,id:\.id) {message in MessageBubble(message:message,provider:chat.providerName).id(message.id).onAppear {store.markRead(message.sequence)}}
-                        ForEach(store.history?.questions ?? [],id:\.id) {request in QuestionPanel(request:request,busy:store.sending) {answers in Task {await store.answer(request,answers:answers)}}}
+                        ForEach(store.history?.questions ?? [],id:\.id) {request in RequestCard(request:request,busy:store.answering.contains(request.id)) {answers,text in Task {await store.respond(store.selectedComputer ?? "",chat.key,request.id,answers,text)}}}
                         if working {TypingBubble(provider:chat.providerName).id("typing")}
                         if let error=store.historyError {Text(error).foregroundStyle(.red).font(.footnote)}
                         Color.clear.frame(height:1).id("conversationBottom")
@@ -210,31 +210,6 @@ private struct MessageBubble: View {
             }.padding(16).background(outgoing ? Color.mine:.panel,in:.rect(cornerRadius:20))
             if !outgoing {Spacer(minLength:20)}
         }
-    }
-}
-
-private struct QuestionPanel: View {
-    let request:BridgeRequest
-    let busy:Bool
-    let submit:([String:[String]])->Void
-    @State private var selections:[String:[String]]=[:]
-    var body:some View {
-        VStack(alignment:.leading,spacing:14) {
-            HStack(spacing:8) {NeedsYouDot();Text(request.kind=="approval" ? "Permission needed":request.state=="resolution_unknown" ? "Asked on the desktop":"Needs your answer").font(.headline)}
-            ForEach(request.questions,id:\.text) {question in
-                Text(question.text)
-                ForEach(question.options,id:\.self) {option in
-                    let selected=selections[question.text,default:[]].contains(option)
-                    Button {
-                        let old=selections[question.text,default:[]]
-                        selections[question.text]=question.multiSelect ? (selected ? old.filter {$0 != option}:old+[option]):[option]
-                    } label: {HStack {Image(systemName:selected ? "checkmark.circle.fill":"circle");VStack(alignment:.leading,spacing:4) {Text(option);if let detail=question.descriptions[option],!detail.isEmpty {Text(detail).font(.caption).foregroundStyle(.secondary)}}.multilineTextAlignment(.leading);Spacer()}.padding(10)}
-                    .buttonStyle(.bordered).disabled(!request.canResolve || busy)
-                }
-            }
-            if request.canResolve {Button("Submit answer") {submit(selections)}.primaryAction().disabled(busy || !request.questions.allSatisfy {!selections[$0.text,default:[]].isEmpty})}
-            else {Text("Answer this one in the desktop app.").font(.footnote).foregroundStyle(.secondary)}
-        }.panel(needsYou:true)
     }
 }
 

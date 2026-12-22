@@ -331,8 +331,9 @@ class Catalog:
             payload = row.get("payload", {})
             if not isinstance(payload, dict):
                 return
-            if row.get("type")=="event_msg" and payload.get("type") in ("task_started","task_complete","turn_aborted"):
-                activity={"state":"working" if payload["type"]=="task_started" else "idle","observedAt":row.get("timestamp")}
+            if row.get("type")=="event_msg" and payload.get("type") in ("task_started","task_complete","turn_aborted","error"):
+                activity={"state":"working" if payload["type"]=="task_started" else "idle","observedAt":row.get("timestamp"),
+                    "outcome":{"task_complete":"done","error":"failed"}.get(payload["type"])}
                 db.execute("INSERT INTO telemetry VALUES(?,?,?,?) ON CONFLICT(provider,session,request) DO UPDATE SET payload=excluded.payload",(source.provider,source.session_id,"activity",json.dumps(activity)))
             if row.get("type") == "turn_context" and payload.get("model"):
                 db.execute("UPDATE sessions SET model=? WHERE provider=? AND id=?", (str(payload["model"]), source.provider, source.session_id))
@@ -344,6 +345,10 @@ class Catalog:
             msg = row.get("message", {})
             if row.get("sessionId") != source.session_id or row.get("type") != "assistant" or not isinstance(msg, dict):
                 return
+            # Only a finished turn or a provider error ends work; tool steps in between do not.
+            outcome = "failed" if row.get("isApiErrorMessage") else "done" if msg.get("stop_reason") == "end_turn" else None
+            db.execute("INSERT INTO telemetry VALUES(?,?,?,?) ON CONFLICT(provider,session,request) DO UPDATE SET payload=excluded.payload",
+                       (source.provider, source.session_id, "activity", json.dumps({"state": "unknown", "outcome": outcome, "observedAt": row.get("timestamp")})))
             model = msg.get("model")
             if isinstance(model, str) and not model.startswith("<"):
                 db.execute("UPDATE sessions SET model=? WHERE provider=? AND id=?", (model, source.provider, source.session_id))
@@ -406,7 +411,7 @@ class Catalog:
                 try:growing=time.time()-Path(state["path"]).stat().st_mtime<120
                 except (OSError,TypeError):growing=False
                 if abs(time.time()-activity_stamp)<900 or growing:activity_state=activity.get("state","unknown")
-            return {"messages": messages, "questions": questions, "activity":activity_state,"partial": partial, "truncated": more,
+            return {"messages": messages, "questions": questions, "activity":activity_state,"outcome":activity.get("outcome"),"outcomeAt":activity.get("observedAt"),"partial": partial, "truncated": more,
                     "streamId": f"{provider}:{sid}:{generation[0]}" if generation else None,
                     "nextBefore": messages[0]["sequence"] if more and messages else None}
 
@@ -435,6 +440,17 @@ class Catalog:
             result = [dict(r) for r in rows[:limit]]
             cursor = [result[-1]["updated"], result[-1]["provider"] + ":" + result[-1]["id"]] if len(rows) > limit else None
             return result, cursor
+
+    def open_questions(self, since):
+        """Unanswered Claude questions in chats used since then."""
+        with self.db() as db:
+            rows = db.execute("SELECT q.session,q.payload FROM questions q JOIN sessions s ON s.provider=q.provider AND s.id=q.session WHERE q.provider='claude' AND s.updated>?", (since,)).fetchall()
+        return [(r[0], json.loads(r[1])) for r in rows]
+
+    def has_read(self, device, provider, sid, sequence):
+        with self.db() as db:
+            row = db.execute("SELECT sequence FROM reads WHERE device=? AND provider=? AND session=?", (device, provider, sid)).fetchone()
+        return bool(row and row[0] >= sequence)
 
     def visibility(self, device, provider, sid, hidden):
         with self.db() as db:

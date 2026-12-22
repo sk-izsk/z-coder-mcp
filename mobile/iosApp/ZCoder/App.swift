@@ -6,16 +6,19 @@ import Shared
     var body: some Scene {WindowGroup {RootView().tint(.iris)}}
 }
 
-enum AppTab:Hashable {case chats,usage,computers}
+enum AppTab:Hashable {case inbox,chats,usage,computers}
 
 struct RootView: View {
     @State private var store=BridgeStore()
-    @State private var tab=AppTab.chats
+    @State private var tab=AppTab.inbox
     @State private var openChat:String?
     @State private var setup=false
     @Environment(\.scenePhase) private var phase
     var body:some View {
         TabView(selection:$tab) {
+            NavigationStack {
+                if store.computers.isEmpty && store.snapshot==nil {welcome} else {InboxView(store:store)}
+            }.tabItem {Label("Inbox",systemImage:"tray")}.badge(store.waitingCount).tag(AppTab.inbox)
             chats.tabItem {Label("Chats",systemImage:"bubble.left.and.text.bubble.right")}.tag(AppTab.chats)
             NavigationStack {UsageView(store:store)}.tabItem {Label("Usage",systemImage:"gauge.with.needle")}.tag(AppTab.usage)
             NavigationStack {ComputersView(store:store,connect:{setup=true}) {tab = .chats}}.tabItem {Label("Computers",systemImage:"desktopcomputer")}.tag(AppTab.computers)
@@ -37,11 +40,14 @@ struct RootView: View {
         }
         .sheet(isPresented:$setup) {ConnectionSheet(store:store)}
     }
+    private var welcome:some View {
+        ContentUnavailableView {Label("Connect your Mac",systemImage:"desktopcomputer")}
+            description: {Text("On the Mac, open the Z Coder pairing page and scan its QR code here. Your chats stay on your own computers.")}
+            actions: {Button("Connect a Mac") {setup=true}.primaryAction()}.background(PageBackground())
+    }
     @ViewBuilder private var chats:some View {
         if store.computers.isEmpty && store.snapshot==nil {
-            ContentUnavailableView {Label("Connect your Mac",systemImage:"desktopcomputer")}
-                description: {Text("On the Mac, open the Z Coder pairing page and scan its QR code here. Your chats stay on your own computers.")}
-                actions: {Button("Connect a Mac") {setup=true}.primaryAction()}.background(PageBackground())
+            welcome
         } else {
             NavigationSplitView {
                 if store.online || store.connecting {ChatListView(store:store,selection:$openChat)} else {OfflineView(store:store) {setup=true}}

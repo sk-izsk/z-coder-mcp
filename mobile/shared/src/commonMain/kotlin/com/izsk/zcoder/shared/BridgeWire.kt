@@ -36,7 +36,21 @@ class BridgeConnection(val baseUrl: String, val token: String) {
 @Serializable data class BridgeRequest(
     val id: String, val questions: List<BridgeQuestion>, val state: String,
     val canResolve: Boolean = false, val replyAsChat: Boolean = false, val expiresAt: Double? = null, val kind:String="question",
+    val allowText:Boolean=false,val approval:ApprovalDetail?=null,
 )
+/** What exactly an approval would allow. The risk is the Mac's hint, never a decision. */
+@Serializable data class ApprovalDetail(val tool:String="",val command:String="",val note:String="",val folder:String="",
+    val risk:String="medium",val riskReason:String="",val input:String="") {
+    val title:String get()=when(tool) {"Bash"->"Run this command?";"Edit","Write","NotebookEdit"->"Change this file?";"Read"->"Read this file?";"WebFetch"->"Open this page?";else->"Use $tool?"}
+    val riskLabel:String get()=(when(risk) {"high"->"High risk";"low"->"Low risk";else->"Medium risk"})+(if(riskReason.isEmpty()) "" else ". $riskReason.")
+}
+@Serializable data class InboxItem(val id:String,val questions:List<BridgeQuestion>,val state:String,val canResolve:Boolean=false,val expiresAt:Double?=null,
+    val kind:String="question",val allowText:Boolean=false,val approval:ApprovalDetail?=null,val sessionKey:String,val provider:String,val title:String,val project:String="") {
+    val request:BridgeRequest get()=BridgeRequest(id,questions,state,canResolve,false,expiresAt,kind,allowText,approval)
+}
+@Serializable data class InboxEvent(val sequence:Long,val kind:String,val createdAt:Double=0.0,val sessionKey:String,val provider:String,val title:String,val project:String="",val preview:String="")
+@Serializable data class BridgePresence(val mode:String="auto",val answering:String="phone")
+@Serializable data class BridgeInbox(val computer:BridgeComputer,val presence:BridgePresence=BridgePresence(),val waiting:List<InboxItem> = emptyList(),val recent:List<InboxEvent> = emptyList())
 @Serializable data class BridgeHistory(
     val messages: List<BridgeMessage>, val questions: List<BridgeRequest> = emptyList(),
     val partial: Boolean = false, val truncated: Boolean = false, val nextBefore: Long? = null,
@@ -55,7 +69,7 @@ class BridgeConnection(val baseUrl: String, val token: String) {
     }
 }
 @Serializable private data class SendCommand(val text: String, val commandId: String, val attachments:List<String> = emptyList())
-@Serializable private data class AnswerCommand(val answers: Map<String, List<String>>)
+@Serializable private data class AnswerCommand(val answers: Map<String, List<String>>, val text:Map<String,String> = emptyMap())
 @Serializable private data class ReadCommand(val sequence: Long)
 @Serializable private data class VisibilityCommand(val hidden: Boolean)
 @Serializable data class TokenMetrics(val input: Double? = null, val output: Double? = null,
@@ -137,7 +151,9 @@ object BridgeCodec {
     @Throws(Exception::class) fun usage(value: String): UsageSnapshot = json.decodeFromString(value)
     fun command(text: String, commandId: String): String = json.encodeToString(SendCommand(text, commandId))
     fun attachmentCommand(text:String, commandId:String, attachments:List<String>):String = json.encodeToString(SendCommand(text,commandId,attachments))
-    fun answer(answers: Map<String, List<String>>): String = json.encodeToString(AnswerCommand(answers))
+    /** `text` is an answer in the user's own words, or why an approval was denied. */
+    fun answer(answers: Map<String, List<String>>, text:Map<String,String> = emptyMap()): String = json.encodeToString(AnswerCommand(answers,text.mapValues {it.value.trim()}.filterValues {it.isNotEmpty()}))
+    @Throws(Exception::class) fun inbox(value:String):BridgeInbox = json.decodeFromString(value)
     fun read(sequence: Long): String = json.encodeToString(ReadCommand(sequence))
     fun visibility(hidden: Boolean): String = json.encodeToString(VisibilityCommand(hidden))
     fun error(value: String, status: Int): String = runCatching {

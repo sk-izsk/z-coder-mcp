@@ -134,6 +134,7 @@ data class BridgeUiState(
     val activeSession: BridgeSession? = null, val details: ChatTelemetry? = null,
     val usage: UsageSnapshot? = null, val loadingMoreChats: Boolean = false,
     val viewingEarlier: Boolean = false, val hasNewer: Boolean = false,
+    val inboxes:Map<String,BridgeInbox> = emptyMap(),val answering:Set<String> = emptySet(),val inboxNote:String?=null,
     val health: BridgeHealth? = null, val devices: List<PairedDevice> = emptyList(),
 )
 
@@ -196,8 +197,8 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         val attempt=epoch
         for((id,value) in saved.toMap()) {
             if(id==mutable.value.selectedComputer) continue
-            val status=try {request(BridgeCodec.connection(value.link),"/api/health",deviceId=deviceId);"online"}
-                catch(cancel:CancellationException) {throw cancel} catch(e:Exception) {if(e is BridgeHttpError && e.status==401) "pair_again" else "offline"}
+            val status=try {loadInbox(id);"online"}
+                catch(cancel:CancellationException) {throw cancel} catch(e:Exception) {if(e !is BridgeHttpError) "offline" else if(e.status==401) "pair_again" else "online"}
             if(attempt==epoch) profileStatus(id,status)
         }
     }
@@ -209,7 +210,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             var tick = 0
             while (isActive) {
                 if (tick++ % 6 == 0 || !mutable.value.online) { refresh(); refreshHealth(); refreshUsage();if(heartbeats?.isActive!=true) heartbeats=viewModelScope.launch {checkComputers()} }
-                refreshHistory()
+                refreshHistory();refreshInbox(mutable.value.selectedComputer)
                 connection?.let {runCatching {BridgeNotifications.poll(getApplication(),it,mutable.value.selectedComputer.orEmpty(),deviceId)}}
                 delay(if (mutable.value.online) 3000 else 6000)
             }
@@ -249,7 +250,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     fun disconnect() {
         poll?.cancel(); epoch++; activeEpoch++; connection = null
         saved.remove(mutable.value.selectedComputer);runCatching {saveProfiles()}
-        mutable.value = BridgeUiState(computers=saved.values.map {ComputerProfile(it.id,it.name)},hidden = mutable.value.hidden, uncertainKeys = mutable.value.uncertainKeys,drafts=mutable.value.drafts,files=mutable.value.files)
+        mutable.value = BridgeUiState(inboxes=mutable.value.inboxes.filterKeys {it in saved},computers=saved.values.map {ComputerProfile(it.id,it.name)},hidden = mutable.value.hidden, uncertainKeys = mutable.value.uncertainKeys,drafts=mutable.value.drafts,files=mutable.value.files)
         saved.keys.firstOrNull()?.let {switchComputer(it)}
     }
     fun retry() { viewModelScope.launch { refresh(); refreshHistory() } }
@@ -293,6 +294,36 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             mutable.value=mutable.value.copy(pushStatus="Firebase push registered for this computer.")
         } catch(cancel:CancellationException) {throw cancel} catch(_:Exception) { }
     }
+    private fun link(computer:String):BridgeConnection? = if(computer==mutable.value.selectedComputer) connection else saved[computer]?.let {BridgeCodec.connection(it.link)}
+    private suspend fun loadInbox(computer:String) {
+        val next=BridgeCodec.inbox(call(link(computer) ?: return,"/api/inbox"))
+        if(next.computer.id==computer) mutable.value=mutable.value.copy(inboxes=mutable.value.inboxes+(computer to next))
+    }
+    private suspend fun refreshInbox(computer:String?) {
+        try {loadInbox(computer ?: return)} catch(cancel:CancellationException) {throw cancel} catch(_:Exception) { /* Connection state is reported by refresh. */ }
+    }
+    /** Answers a question or approval on any paired Mac. The Mac accepts one answer per request, so asking again is safe. */
+    fun respond(computer:String,key:String,id:String,answers:Map<String,List<String>>,text:Map<String,String>) {
+        val target=link(computer) ?: return
+        if(id in mutable.value.answering) return
+        mutable.value=mutable.value.copy(answering=mutable.value.answering+id,inboxNote=null)
+        viewModelScope.launch {
+            val note=try {BridgeCodec.receipt(call(target,"/api/sessions/$key/questions/$id/answer",BridgeCodec.answer(answers,text))).displayText}
+                catch(cancel:CancellationException) {throw cancel}
+                catch(error:Exception) {if(error is BridgeHttpError && error.status<500) error.message ?: "This was already answered." else "Couldn’t confirm your answer. If it still shows here, try again."}
+            mutable.value=mutable.value.copy(answering=mutable.value.answering-id,inboxNote=note,delivery=if(mutable.value.activeKey==key) note else mutable.value.delivery)
+            refreshInbox(computer);if(mutable.value.activeKey==key) refreshHistory()
+        }
+    }
+    private fun change(computer:String,path:String,body:org.json.JSONObject) {
+        val target=link(computer) ?: return
+        viewModelScope.launch {
+            try {call(target,path,body.toString())} catch(cancel:CancellationException) {throw cancel} catch(_:Exception) {mutable.value=mutable.value.copy(inboxNote="Couldn’t save that. Check the connection and try again.")}
+            refreshInbox(computer)
+        }
+    }
+    fun askOn(computer:String,mode:String)=change(computer,"/api/presence",org.json.JSONObject().put("mode",mode))
+    fun clearRecent() {mutable.value.inboxes.forEach {(id,inbox)->if(inbox.recent.isNotEmpty()) change(id,"/api/inbox/dismiss",org.json.JSONObject().put("sequences",org.json.JSONArray(inbox.recent.map {it.sequence})))}}
     /** Also remembers every address this Mac currently has, for when the present one stops working. */
     private suspend fun refreshHealth(details:Boolean=false) {
         val current=connection ?: return;val attempt=epoch
@@ -531,14 +562,9 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         if(files.any {it.status!="ready"}) return
         val text = draftFor(key).ifBlank {if(files.isNotEmpty()) "Please review the attached files." else ""}
         if (text.isBlank() || text.length > 8000 || mutable.value.sending || !mutable.value.online || "${mutable.value.snapshot?.computer?.id}:$key" in mutable.value.uncertainKeys) return
-        submit(current, key, "/api/sessions/$key/messages", BridgeCodec.attachmentCommand(text, UUID.randomUUID().toString(),files.map {it.id}), true)
+        submit(current, key, "/api/sessions/$key/messages", BridgeCodec.attachmentCommand(text, UUID.randomUUID().toString(),files.map {it.id}))
     }
-    fun answer(requestId: String, answers: Map<String, List<String>>) {
-        val current = connection ?: return; val key = mutable.value.activeKey ?: return
-        if (mutable.value.sending || !mutable.value.online) return
-        submit(current, key, "/api/sessions/$key/questions/$requestId/answer", BridgeCodec.answer(answers), false)
-    }
-    private fun submit(current: BridgeConnection, key: String, path: String, body: String, clearDraft: Boolean) {
+    private fun submit(current: BridgeConnection, key: String, path: String, body: String) {
         val attempt = epoch
         val identity = "${mutable.value.snapshot?.computer?.id}:$key"
         mutable.value = mutable.value.copy(sending = true, delivery = "Submitting…")
@@ -552,9 +578,9 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             prefs.edit().putStringSet("uncertain", uncertain).apply()
             mutable.value = mutable.value.copy(sending = false,
                 delivery = if (mutable.value.activeKey == key) delivery else mutable.value.delivery,
-                drafts = if (clearDraft && outcome in setOf("queued", "sent_to_inbox")) mutable.value.drafts - identity else mutable.value.drafts,
+                drafts = if (outcome in setOf("queued", "sent_to_inbox")) mutable.value.drafts - identity else mutable.value.drafts,
                 uncertainKeys = uncertain)
-            if(clearDraft && outcome in setOf("queued","sent_to_inbox")) {
+            if(outcome in setOf("queued","sent_to_inbox")) {
                 mutable.value.files[identity]?.forEach {java.io.File(it.path).delete()}
                 mutable.value=mutable.value.copy(files=mutable.value.files-identity)
                 saveFiles();saveDrafts()

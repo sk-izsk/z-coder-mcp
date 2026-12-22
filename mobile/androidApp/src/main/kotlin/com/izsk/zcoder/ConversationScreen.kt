@@ -80,7 +80,7 @@ import kotlinx.coroutines.flow.debounce
                     }
                 }
             }
-            state.history?.questions?.forEach {request -> item(key="question:${request.id}") {QuestionPanel(request,state.sending) {model.answer(request.id,it)}}}
+            state.history?.questions?.forEach {request -> item(key="question:${request.id}") {RequestCard(request,request.id in state.answering) {answers,text->model.respond(state.selectedComputer.orEmpty(),chat.key,request.id,answers,text)}}}
             if(working) item(key="typing") {TypingBubble(chat.providerName)}
             state.historyError?.let {item {Text(it,color=MaterialTheme.colorScheme.error)}}
             item(key="conversationBottom") {Spacer(Modifier.height(1.dp))}
@@ -125,25 +125,6 @@ import kotlinx.coroutines.flow.debounce
                 }
             }
         }
-    }
-}
-
-@Composable internal fun QuestionPanel(request:BridgeRequest,busy:Boolean,submit:(Map<String,List<String>>)->Unit) {
-    val c=MaterialTheme.colorScheme
-    var selections by remember(request.id) {mutableStateOf(emptyMap<String,List<String>>())}
-    Panel(needsYou=true) {
-        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {NeedsYouDot();Text(if(request.kind=="approval") "Permission needed" else if(request.state=="resolution_unknown") "Asked on the desktop" else "Needs your answer",style=MaterialTheme.typography.titleMedium)}
-        request.questions.forEach {question -> Text(question.text,color=c.onSurface);question.options.forEach {option -> val selected=selections[question.text].orEmpty().contains(option)
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled=request.canResolve && !busy) {val old=selections[question.text].orEmpty();selections=selections+(question.text to if(question.multiSelect) (if(selected) old-option else old+option) else listOf(option))}.padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
-                if(question.multiSelect) Checkbox(selected,null,enabled=request.canResolve && !busy) else RadioButton(selected,null,enabled=request.canResolve && !busy)
-                Column(Modifier.padding(start=8.dp)) {
-                    Text(option,color=if(request.canResolve) c.onSurface else c.onSurfaceVariant)
-                    question.descriptions[option]?.takeIf {it.isNotBlank()}?.let {Text(it,style=MaterialTheme.typography.bodySmall,color=c.onSurfaceVariant)}
-                }
-            }
-        } }
-        if(request.canResolve) Button(onClick={submit(selections)},enabled=!busy && request.questions.all {selections[it.text].orEmpty().isNotEmpty()}) {Text("Submit answer")}
-        else Text("Answer this one in the desktop app.",style=MaterialTheme.typography.bodySmall,color=c.onSurfaceVariant)
     }
 }
 

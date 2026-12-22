@@ -17,6 +17,7 @@ from companion.paths import state_directory
 from companion.scope import interaction_blocked
 from companion.question_bridge import QuestionBridge
 from companion.liveness import alive
+from companion.presence import at_desk
 
 SCHEMA={'type':'object','properties':{
     'provider':{'type':'string','enum':['claude','codex']},
@@ -59,8 +60,9 @@ def serve(directory):
             elif method=='tools/call' and message.get('params',{}).get('name')=='ask_mobile_question':
                 try:
                     if not alive(directory):raise ValueError('Companion not running')
-                    result={'content':[{'type':'text','text':json.dumps(ask(directory,message['params'].get('arguments',{}),released=lambda:not alive(directory)))}]}
-                except (ValueError,OSError,KeyError):result={'isError':True,'content':[{'type':'text','text':'Question unavailable: verify the original session identity, workspace grant and companion.'}]}
+                    if at_desk(directory):raise ValueError('The user is at the desktop')
+                    result={'content':[{'type':'text','text':json.dumps(ask(directory,message['params'].get('arguments',{}),released=lambda:not alive(directory) or at_desk(directory,waiting=True)))}]}
+                except (ValueError,OSError,KeyError):result={'isError':True,'content':[{'type':'text','text':'Not asked on the phone: the user is at the desktop, or the chat or companion is unavailable. Ask in this chat instead.'}]}
             else:
                 print(json.dumps({'jsonrpc':'2.0','id':identifier,'error':{'code':-32601,'message':'Method unavailable'}}),flush=True);continue
             print(json.dumps({'jsonrpc':'2.0','id':identifier,'result':result}),flush=True)

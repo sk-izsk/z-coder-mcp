@@ -59,6 +59,14 @@ class BridgeWireTest {
         assertEquals("p",BridgeCodec.devices("""{"devices":[{"id":"x","name":"Old"},{"id":"p","name":"Phone","current":true}]}""").first().id)
     }
 
+    @Test fun inboxCarriesApprovalDetailAndAnswersOmitEmptyText() {
+        val inbox=BridgeCodec.inbox("""{"computer":{"id":"m","name":"Mac"},"presence":{"mode":"auto","answering":"desk","idleSeconds":3.1},"waiting":[{"id":"q","state":"pending","canResolve":true,"kind":"approval","questions":[{"text":"Run?","options":["Allow once","Deny"]}],"approval":{"tool":"Bash","command":"git push -f","risk":"high","riskReason":"Overwrites a branch"},"sessionKey":"claude:s","provider":"claude","title":"T"}],"recent":[]}""")
+        val item=inbox.waiting.single()
+        assertEquals("High risk. Overwrites a branch.",item.request.approval!!.riskLabel);assertEquals("Run this command?",item.request.approval!!.title)
+        assertEquals("""{"answers":{"Run?":["Deny"]}}""",BridgeCodec.answer(mapOf("Run?" to listOf("Deny")),mapOf("Run?" to " ")))
+        assertEquals("""{"answers":{},"text":{"Theme?":"Sepia"}}""",BridgeCodec.answer(emptyMap(),mapOf("Theme?" to " Sepia ")))
+    }
+
     @Test fun renderWindowBoundsRowsAndBytesWithoutReordering() {
         val rows=(0..699).map {BridgeMessage("$it","assistant","x".repeat(10000),sequence=it.toLong())}
         val older=BridgeCodec.window(rows,true);val latest=BridgeCodec.window(rows,false)

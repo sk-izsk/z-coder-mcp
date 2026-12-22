@@ -28,6 +28,7 @@ from companion.push import PushDelivery
 from companion.provider_tools import codex_binary
 from companion.scope import interaction_blocked
 from companion.health import Health
+from companion import presence
 from companion.thread_cost import ThreadCostCache
 
 MAX_HISTORY = 8 * 1024 * 1024
@@ -189,6 +190,33 @@ class App:
         if any(q.get("canResolve") and q.get("state")=="pending" for q in history["questions"]):history["activity"]="waiting_for_answer"
         return history
 
+    def inbox(self, device="default"):
+        """Everything waiting for the user on this computer, then what ended since they last looked."""
+        now=time.time();waiting=[];seen=set()
+        def add(provider,sid,question):
+            key=provider+":"+sid
+            try:session=self.session(key)
+            except Problem:return
+            if self.is_protected(session):return
+            seen.add(sid)
+            waiting.append({**{k:v for k,v in question.items() if k!="sessionId"},"sessionKey":key,"provider":provider,
+                "title":session["title"],"project":Path(session["workspace"]).name})
+        for question in self.bridge.pending():
+            sid=question["sessionId"];provider,sid=sid.split(":",1) if ":" in sid else ("claude",sid)
+            add(provider,sid,question)
+        catalog=self.runtime.catalog if self.runtime else None
+        for sid,question in catalog.open_questions(now-12*3600) if catalog else []:
+            if sid not in seen:add("claude",sid,{**question,"canResolve":False})
+        recent=[]
+        for event in self.events.recent(device,("finished","failed"),now-3*86400):
+            key=event["sessionKey"];provider,sid=key.split(":",1)
+            row=catalog.session(provider,sid) if catalog else None
+            # Opening a chat is enough to clear it from here.
+            if not row or catalog.has_read(device,provider,sid,event.get("messageSequence",0)):continue
+            recent.append({"sequence":event["sequence"],"kind":event["kind"],"createdAt":event["createdAt"],"sessionKey":key,"provider":provider,
+                "title":row["title"],"project":Path(row["cwd"]).name,"preview":row["preview"]})
+        return {"computer":self.config["computer"],"presence":presence.report(self.directory),"waiting":sorted(waiting,key=lambda q:q.get("expiresAt") or now),"recent":recent}
+
     def claude_activity(self, session):
         """Claude's own live registry is exact; the hook file covers sessions without one."""
         try:
@@ -211,7 +239,7 @@ class App:
         if session["provider"] != "claude" and not portable:
             raise Problem(409, "This native form has no connected response callback. Portable MCP questions use their own answer form.")
         try:
-            return self.bridge.answer(key if portable else session["id"], request_id, body.get("answers"))
+            return self.bridge.answer(key if portable else session["id"], request_id, body.get("answers"), body.get("text"))
         except (FileNotFoundError, ProcessLookupError):
             raise Problem(409, "This question is no longer active.")
         except FileExistsError:

@@ -22,7 +22,8 @@ class EventStore:
         with self.db() as db:
             db.executescript('''CREATE TABLE IF NOT EXISTS events(sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                 identity TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, created REAL NOT NULL);
-                CREATE TABLE IF NOT EXISTS observations(identity TEXT PRIMARY KEY, value TEXT NOT NULL);''')
+                CREATE TABLE IF NOT EXISTS observations(identity TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS dismissed(device TEXT NOT NULL, sequence INTEGER NOT NULL, PRIMARY KEY(device,sequence));''')
         self.path.chmod(0o600)
 
     def db(self):
@@ -50,6 +51,22 @@ class EventStore:
             rows = db.execute('SELECT sequence,kind,payload,created FROM events WHERE sequence>? ORDER BY sequence LIMIT ?', (after, limit+1)).fetchall()
         events = [{**json.loads(r[2]), 'sequence': r[0], 'kind': r[1], 'createdAt': r[3]} for r in rows[:limit]]
         return {'events': events, 'cursor': events[-1]['sequence'] if events else max(after, latest), 'hasMore': len(rows)>limit}
+
+    def recent(self, device, kinds, since):
+        """The newest such event of each chat that this device has not cleared."""
+        with self.db() as db:
+            rows = db.execute('SELECT sequence,kind,payload,created FROM events WHERE created>? AND kind IN (' + ','.join('?' for _ in kinds) + ') AND sequence NOT IN (SELECT sequence FROM dismissed WHERE device=?) ORDER BY sequence DESC', (since, *kinds, device)).fetchall()
+        newest = {}
+        for sequence, kind, payload, created in rows:
+            event = {**json.loads(payload), 'sequence': sequence, 'kind': kind, 'createdAt': created}
+            newest.setdefault(event.get('sessionKey'), event)
+        return list(newest.values())
+
+    def dismiss(self, device, sequences):
+        if not isinstance(sequences, list) or len(sequences) > 500 or any(isinstance(s, bool) or not isinstance(s, int) for s in sequences):
+            raise ValueError('Invalid inbox items')
+        with self.lock, self.db() as db:
+            db.executemany('INSERT OR IGNORE INTO dismissed VALUES(?,?)', [(device, s) for s in sequences]); db.commit()
 
     def usage(self, snapshot):
         now = time.time()
@@ -117,7 +134,12 @@ class EventPump:
                     previous=self.app.events.observe('message:'+key,{'id':latest['id'],'generation':generation})
                     if previous and previous.get('generation')==generation and previous['id']!=latest['id'] and latest['role']=='assistant':
                         self.app.events.append('message:'+key+':'+latest['id'],'message',{'title':row['title'],'body':'New assistant message', 'sessionKey':key,'provider':row['provider']})
+                ended=self.app.events.observe('outcome:'+key,{'outcome':history.get('outcome'),'at':history.get('outcomeAt'),'generation':generation})
+                if ended and ended['generation']==generation and history.get('outcome') and history['outcomeAt']!=ended['at']:
+                    self.app.events.append(f"outcome:{key}:{history['outcomeAt']}",'finished' if history['outcome']=='done' else 'failed',
+                        {'title':row['title'],'body':'Finished' if history['outcome']=='done' else 'Stopped with an error','sessionKey':key,'provider':row['provider'],'messageSequence':latest['sequence'] if latest else 0})
                 for question in history.get('questions',[]):
                     if question.get('canResolve') and question.get('state')=='pending':
-                        self.app.events.append('question:'+key+':'+question['id'],'question',{'title':row['title'],'body':'Needs your answer','sessionKey':key,'provider':row['provider'],'requestId':question['id']})
+                        approval=question.get('kind')=='approval'
+                        self.app.events.append('question:'+key+':'+question['id'],'approval' if approval else 'question',{'title':row['title'],'body':'Needs your permission' if approval else 'Needs your answer','sessionKey':key,'provider':row['provider'],'requestId':question['id']})
             if not cursor: break

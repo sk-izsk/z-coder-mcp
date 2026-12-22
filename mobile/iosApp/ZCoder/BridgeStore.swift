@@ -70,6 +70,10 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
     var viewingEarlier=false
     var hasNewer=false
     var selectedSession:BridgeSession?
+    var inboxes:[String:BridgeInbox]=[:]
+    var answering:Set<String>=[]
+    var inboxNote:String?
+    var waitingCount:Int {inboxes.values.reduce(0) {$0+$1.waiting.count}}
     var health:BridgeHealth?
     var devices:[PairedDevice]=[]
     var hidden:Set<String>
@@ -127,7 +131,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
             var tick=0
             while !Task.isCancelled {
                 if tick % 6==0 || !online {_=await refresh();await refreshHealth();await refreshUsage();if heartbeats==nil {heartbeats=Task {await checkComputers();heartbeats=nil}}}
-                await refreshHistory();await pollEvents(); tick += 1
+                await refreshHistory();await refreshInbox(selectedComputer);await pollEvents(); tick += 1
                 do {try await Task.sleep(for:.seconds(online ? 3:6))} catch {return}
             }
         }
@@ -160,7 +164,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
     }
     func disconnect() {
         polling?.cancel(); epoch += 1; selectionEpoch += 1; connection=nil
-        if let selectedComputer {saved.removeValue(forKey:selectedComputer)}
+        if let selectedComputer {saved.removeValue(forKey:selectedComputer);inboxes.removeValue(forKey:selectedComputer)}
         try? saveProfiles();computers=saved.values.map {ComputerProfile(id:$0.id,name:$0.name)}
         snapshot=nil; online=false; activeKey=nil; history=nil; messages=[]; error=nil; delivery=nil; sending=false;selectedSession=nil;details=nil;usage=nil;selectedComputer=nil
         if let first=saved.keys.sorted().first {Task {await switchComputer(first)}}
@@ -244,6 +248,32 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
         do {_=try await request(connection,"/api/pairing/revoke",body:json(["deviceId":device.id]));await loadComputer()}
         catch {self.error="Could not remove \(device.name). Check the connection and try again."}
     }
+    private func link(_ computer:String) -> BridgeConnection? {computer==selectedComputer ? connection:saved[computer].flatMap {try? BridgeCodec.shared.connection(link:$0.link)}}
+    private func loadInbox(_ computer:String) async throws {
+        guard let target=link(computer) else {return}
+        let next=try BridgeCodec.shared.inbox(value:try await request(target,"/api/inbox"))
+        if next.computer.id==computer {inboxes[computer]=next}
+    }
+    private func refreshInbox(_ computer:String?) async {if let computer {try? await loadInbox(computer)}}
+    /// Answers a question or approval on any paired Mac. The Mac accepts one answer per request, so asking again is safe.
+    func respond(_ computer:String,_ key:String,_ id:String,_ answers:[String:[String]],_ text:[String:String]) async {
+        guard let target=link(computer),!answering.contains(id) else {return}
+        answering.insert(id);inboxNote=nil
+        let note:String
+        do {note=try BridgeCodec.shared.receipt(value:try await request(target,"/api/sessions/\(key)/questions/\(id)/answer",body:BridgeCodec.shared.answer(answers:answers,text:text))).displayText}
+        catch let error as BridgeHTTPError where error.status<500 {note=error.message}
+        catch {note="Couldn’t confirm your answer. If it still shows here, try again."}
+        answering.remove(id);inboxNote=note
+        if activeKey==key {delivery=note}
+        await refreshInbox(computer);if activeKey==key {await refreshHistory()}
+    }
+    private func change(_ computer:String,_ path:String,_ body:[String:Any]) async {
+        guard let target=link(computer) else {return}
+        do {_=try await request(target,path,body:json(body))} catch {inboxNote="Couldn’t save that. Check the connection and try again."}
+        await refreshInbox(computer)
+    }
+    func askOn(_ computer:String,_ mode:String) async {await change(computer,"/api/presence",["mode":mode])}
+    func clearRecent() async {for (id,inbox) in inboxes where !inbox.recent.isEmpty {await change(id,"/api/inbox/dismiss",["sequences":inbox.recent.map {$0.sequence}])}}
     private func json(_ value:[String:Any]) throws -> String {String(data:try JSONSerialization.data(withJSONObject:value),encoding:.utf8)!}
     func retry() async {_=await refresh(); await refreshHistory()}
     func select(_ key:String?) {
@@ -305,8 +335,9 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
         let attempt=epoch
         for value in Array(saved.values) where value.id != selectedComputer {
             let status:String
-            do {let connection=try BridgeCodec.shared.connection(link:value.link);_=try await request(connection,"/api/health");status="online"}
-            catch {status=(error as? BridgeHTTPError)?.status==401 ? "pair_again":"offline"}
+            do {try await loadInbox(value.id);status="online"}
+            catch let error as BridgeHTTPError {status=error.status==401 ? "pair_again":"online"}
+            catch {status="offline"}
             if attempt==epoch,let index=computers.firstIndex(where:{$0.id==value.id}) {computers[index].status=status;presence(value.id,value.name,status)}
         }
     }
@@ -356,7 +387,8 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
                 let key=event["sessionKey"] as? String ?? ""
                 content.threadIdentifier=computer+":"+key
                 content.userInfo=["computer":computer,"session":key,"kind":event["kind"] as? String ?? ""]
-                if event["kind"] as? String=="message" {content.categoryIdentifier="chat"}
+                let aboutChat=["message","finished","failed"].contains(event["kind"] as? String ?? "")
+                if aboutChat {content.categoryIdentifier="chat"}
                 if event["kind"] as? String=="question",let requestID=event["requestId"] as? String {
                     let text=try await request(connection,"/api/sessions/"+key+"/messages?limit=1")
                     let history=try BridgeCodec.shared.history(value:text)
@@ -371,7 +403,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
                         content.categoryIdentifier=category;content.userInfo["request"]=requestID;content.userInfo["choices"]=choices
                     }
                 }
-                try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:event["kind"] as? String=="message" ? computer+":message:"+key:computer+":"+String(describing:event["sequence"] ?? ""),content:content,trigger:nil))
+                try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:aboutChat ? computer+":message:"+key:computer+":"+String(describing:event["sequence"] ?? ""),content:content,trigger:nil))
             }
             UserDefaults.standard.set(cursor,forKey:cursorKey)
         } catch { }
@@ -389,7 +421,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
                 let historyText=try await request(connection,"/api/sessions/"+key+"/messages?limit=1")
                 let history=try BridgeCodec.shared.history(value:historyText)
                 guard let question=history.questions.first(where:{$0.id==requestID && $0.canResolve && $0.state=="pending"}),question.kind != "approval",question.questions.count==1,!question.questions[0].multiSelect,question.questions[0].options.contains(choice) else {delivery="This question is no longer available. Open the chat to review.";return}
-                await submit(connection,key:key,path:"/api/sessions/"+key+"/questions/"+requestID+"/answer",body:BridgeCodec.shared.answer(answers:[question.questions[0].text:[choice]]),clearDraft:false)
+                await submit(connection,key:key,path:"/api/sessions/"+key+"/questions/"+requestID+"/answer",body:BridgeCodec.shared.answer(answers:[question.questions[0].text:[choice]],text:[:]),clearDraft:false)
             } else if let text,!text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,text.count<=8000 {
                 guard !uncertainKeys.contains(computer+":"+key) else {delivery="Check the previous uncertain reply before sending again.";return}
                 await submit(connection,key:key,path:"/api/sessions/"+key+"/messages",body:BridgeCodec.shared.command(text:text,commandId:UUID().uuidString),clearDraft:true)
@@ -553,10 +585,6 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
         let text=draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && !attachments.isEmpty ? "Please review the attached files.":draft
         guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,text.count<=8000 else {return}
         await submit(connection,key:key,path:"/api/sessions/\(key)/messages",body:BridgeCodec.shared.attachmentCommand(text:text,commandId:UUID().uuidString,attachments:attachments.map {$0.id}),clearDraft:true)
-    }
-    func answer(_ request:BridgeRequest,answers:[String:[String]]) async {
-        guard let connection, let key=activeKey, online, !sending else {return}
-        await submit(connection,key:key,path:"/api/sessions/\(key)/questions/\(request.id)/answer",body:BridgeCodec.shared.answer(answers:answers),clearDraft:false)
     }
     private func submit(_ connection:BridgeConnection,key:String,path:String,body:String,clearDraft:Bool) async {
         let attempt=epoch; sending=true; delivery="Submitting…"

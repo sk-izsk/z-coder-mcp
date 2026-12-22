@@ -10,6 +10,8 @@ from companion.catalog import Catalog
 from companion.paths import state_directory
 from companion.scope import interaction_blocked
 from companion.liveness import alive
+from companion.presence import at_desk
+from companion.risk import describe
 from companion.question_bridge import QuestionBridge,save
 
 
@@ -33,13 +35,13 @@ def permission(payload,directory,timeout=540,released=lambda:False):
     if len(preview)>3000:return {} # Never ask the user to approve a truncated tool input.
     question=f'Allow this {tool} request once?\n\n{preview}'
     input={'questions':[{'question':question,'options':[{'label':'Allow once'},{'label':'Deny'}]}],
-           'originalToolName':tool,'originalToolInput':original}
+           'originalToolName':tool,'originalToolInput':original,'approval':{**describe(tool,original,payload['cwd']),'input':preview}}
     bridge=QuestionBridge(directory);request=bridge.create(payload['session_id'],input,payload.get('tool_use_id'),timeout=timeout,kind='approval')
     try:
         response=bridge.wait(request,released)
         if not response:return {}
         selection=response['hookSpecificOutput']['updatedInput']['answers'][question]
-        decision={'behavior':'allow'} if selection=='Allow once' else {'behavior':'deny','message':'The user denied this request in Z Coder.'}
+        decision={'behavior':'allow'} if selection=='Allow once' else {'behavior':'deny','message':'The user denied this request in Z Coder.'+(' They said: '+response['reason'] if response['reason'] else '')}
         # No input rewrite and no persistent permission-rule update.
         return {'hookSpecificOutput':{'hookEventName':'PermissionRequest','decision':decision}}
     except BaseException:bridge.finish(request,'cancelled');raise
@@ -69,7 +71,9 @@ def question(payload, directory, released=lambda:False):
         selected={"id":payload["session_id"]}
     bridge = QuestionBridge(directory)
     request = bridge.create(selected["id"], payload["tool_input"], payload.get("tool_use_id"))
-    return bridge.wait(request,released) or {}  # Fall back to the desktop question; never invent an answer.
+    response = bridge.wait(request,released)
+    # Without an answer the desktop asks instead; never invent one.
+    return {"hookSpecificOutput": response["hookSpecificOutput"]} if response else {}
 
 
 if __name__=='__main__':
@@ -77,9 +81,10 @@ if __name__=='__main__':
         payload=json.loads(sys.stdin.buffer.read(65537));directory=state_directory()
         event=payload.get('hook_event_name')
         waits=event=='PermissionRequest' or '--question' in sys.argv
-        if waits and not alive(directory):result={}  # Nobody can answer; leave it to the desktop now.
-        elif event=='PermissionRequest':result=permission(payload,directory,released=lambda:not alive(directory))
-        elif '--question' in sys.argv:result=question(payload,directory,released=lambda:not alive(directory))
+        # With no companion, or someone at the desk, the desktop asks straight away.
+        if waits and (not alive(directory) or at_desk(directory)):result={}
+        elif event=='PermissionRequest':result=permission(payload,directory,released=lambda:not alive(directory) or at_desk(directory,waiting=True))
+        elif '--question' in sys.argv:result=question(payload,directory,released=lambda:not alive(directory) or at_desk(directory,waiting=True))
         else:result=activity(payload,directory)
     except Exception:result={}
     print(json.dumps(result))

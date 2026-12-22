@@ -76,11 +76,11 @@ internal object BridgeNotifications {
         if(events.length()>0 && !allowed(context)) return // Preserve pending events until permission exists.
         for(i in 0 until events.length()) {
             val event=events.getJSONObject(i);val kind=event.getString("kind");val key=event.optString("sessionKey").takeIf {it.isNotEmpty()}
-            val channel=if(kind=="question") "questions" else if(kind=="message") "messages" else "usage"
+            val channel=when(kind) {"question","approval"->"questions";"message","finished","failed"->"messages";else->"usage"}
             val builder=NotificationCompat.Builder(context,channel).setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle(event.optString("title","Z Coder")).setContentText(event.optString("body"))
                 .setContentIntent(pending(context,computer,if(channel=="usage") "@usage" else key)).setAutoCancel(true).setOnlyAlertOnce(true)
-            if(kind=="message" && key!=null) {
+            if(channel=="messages" && key!=null) {
                 builder.addAction(NotificationCompat.Action.Builder(android.R.drawable.ic_menu_send,"Reply",pending(context,computer,key,reply=true))
                     .addRemoteInput(RemoteInput.Builder("text").setLabel("Reply to this chat").build()).setAuthenticationRequired(true).build())
             }
@@ -93,7 +93,7 @@ internal object BridgeNotifications {
                     }
                 }
             }
-            context.getSystemService(NotificationManager::class.java).notify(if(kind=="message" && key!=null) (computer+":message:"+key).hashCode() else (computer+":"+event.getLong("sequence")).hashCode(),builder.build())
+            context.getSystemService(NotificationManager::class.java).notify(if(channel=="messages" && key!=null) (computer+":message:"+key).hashCode() else (computer+":"+event.getLong("sequence")).hashCode(),builder.build())
         }
         prefs.edit().putLong(cursorKey,data.getLong("cursor")).apply()
     }

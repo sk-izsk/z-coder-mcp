@@ -14,6 +14,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -38,17 +40,17 @@ class MainActivity : ComponentActivity() {
         accept(intent)
         if(Build.VERSION.SDK_INT>=33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
         setContent {ZCoderTheme {Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background) {
-            App(incomingLink,{incomingLink=null},incomingChat,{incomingChat=null})
+            App(incomingLink,{incomingLink=null},incomingChat,{incomingChat=it})
         }}}
     }
 }
 
-internal enum class Tab(val label:String,val icon:Int) {Chats("Chats",R.drawable.ic_chats),Usage("Usage",R.drawable.ic_usage),Computers("Computers",R.drawable.ic_computers)}
+internal enum class Tab(val label:String,val icon:Int) {Inbox("Inbox",R.drawable.ic_inbox),Chats("Chats",R.drawable.ic_chats),Usage("Usage",R.drawable.ic_usage),Computers("Computers",R.drawable.ic_computers)}
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun App(incomingLink:String?,consumeLink:()->Unit,incomingChat:Pair<String,String?>?,consumeChat:()->Unit,model:BridgeViewModel=viewModel()) {
+@Composable private fun App(incomingLink:String?,consumeLink:()->Unit,incomingChat:Pair<String,String?>?,setChat:(Pair<String,String?>?)->Unit,model:BridgeViewModel=viewModel()) {
     val state by model.state.collectAsStateWithLifecycle()
-    var tab by rememberSaveable {mutableStateOf(Tab.Chats)}
+    var tab by rememberSaveable {mutableStateOf(Tab.Inbox)}
     var details by rememberSaveable {mutableStateOf(false)}
     var setup by rememberSaveable {mutableStateOf(false)}
     var settings by rememberSaveable {mutableStateOf(false)}
@@ -57,7 +59,7 @@ internal enum class Tab(val label:String,val icon:Int) {Chats("Chats",R.drawable
     LaunchedEffect(state.online,state.selectedComputer,incomingChat) {incomingChat?.let {
         if(state.online && state.selectedComputer==it.first) {
             if(it.second=="@usage") {model.select(null);tab=Tab.Usage} else {tab=Tab.Chats;model.select(it.second)}
-            consumeChat()
+            setChat(null)
         }
     }}
     val lifecycle=LocalLifecycleOwner.current.lifecycle
@@ -70,11 +72,14 @@ internal enum class Tab(val label:String,val icon:Int) {Chats("Chats",R.drawable
     val open=chat!=null && tab==Tab.Chats
     LaunchedEffect(state.activeKey) {details=false}
     BackHandler(open) {if(details) details=false else model.select(null)}
-    BackHandler(!open && tab!=Tab.Chats) {if(settings && tab==Tab.Computers) settings=false else tab=Tab.Chats}
+    BackHandler(!open && tab!=Tab.Inbox) {if(settings && tab==Tab.Computers) settings=false else tab=Tab.Inbox}
 
     BoxWithConstraints {
         val wide=maxWidth>=840.dp
-        val tabs:@Composable (Tab)->Unit={Glyph(it.icon)}
+        val waiting=state.inboxes.values.sumOf {it.waiting.size}
+        val tabs:@Composable (Tab)->Unit={item->
+            BadgedBox({if(item==Tab.Inbox && waiting>0) Badge(Modifier.semantics {contentDescription="$waiting waiting"},containerColor=MaterialTheme.colorScheme.tertiary,contentColor=MaterialTheme.colorScheme.onTertiary) {Text("$waiting")}}) {Glyph(item.icon)}
+        }
         Row {
             if(wide) NavigationRail(containerColor=MaterialTheme.colorScheme.background) {
                 Spacer(Modifier.weight(1f))
@@ -102,6 +107,7 @@ internal enum class Tab(val label:String,val icon:Int) {Chats("Chats",R.drawable
             ) {insets->Column(Modifier.padding(insets).consumeWindowInsets(insets).fillMaxSize()) {
                 if(state.connecting) LinearProgressIndicator(Modifier.fillMaxWidth())
                 when(tab) {
+                    Tab.Inbox->if(state.computers.isEmpty() && state.snapshot==null) Welcome {setup=true} else InboxList(state,model) {computer,key->tab=Tab.Chats;setChat(computer to key)}
                     Tab.Chats->when {
                         state.computers.isEmpty() && state.snapshot==null->Welcome {setup=true}
                         !state.online && !state.connecting->Offline(state,{setup=true},model::retry)

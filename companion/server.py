@@ -14,6 +14,7 @@ import threading
 import uuid
 from urllib.parse import urlsplit, parse_qs
 
+from companion import presence
 from companion.account_usage import CodexUsageReader, AccountChanged
 from companion.health import addresses, reachable
 from companion.liveness import announce
@@ -151,6 +152,15 @@ def handler(app, allowed_hosts):
                     result = app.events.page(after)
                 except ValueError: raise Problem(400,"Invalid event cursor.")
                 return self.respond(200,result)
+            if path == "/api/inbox" and self.command == "GET":
+                return self.respond(200, app.inbox(device))
+            if path in ("/api/inbox/dismiss", "/api/presence") and self.command == "POST":
+                body = self.body()
+                try:
+                    if path == "/api/presence": presence.set_mode(app.directory, body.get("mode"))
+                    else: app.events.dismiss(device, body.get("sequences"))
+                except ValueError as error: raise Problem(400, str(error))
+                return self.respond(200, presence.report(app.directory))
             if path == "/api/usage/codex/redeem-reset" and self.command == "POST":
                 body = self.body()
                 if body.get("confirmed") is not True: raise Problem(400,"Review and confirm using this banked reset first.")
