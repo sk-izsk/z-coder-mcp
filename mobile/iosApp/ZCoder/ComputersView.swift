@@ -26,8 +26,7 @@ struct ComputersView: View {
             }
             Section {
                 Button("Add a computer",systemImage:"plus",action:connect).accessibilityIdentifier("addComputer")
-                Button("Allow notifications",systemImage:"bell") {Task {await store.allowNotifications()}}
-            } footer: {Text(store.pushStatus)}.listRowBackground(Color.panel)
+            }.listRowBackground(Color.panel)
         }.scrollContentBackground(.hidden).background(PageBackground()).navigationTitle("Computers")
     }
     private func status(_ computer:ComputerProfile) -> String {
@@ -60,6 +59,14 @@ struct ComputerSettingsView: View {
                     if !hooks.missing.isEmpty {LabeledContent("Not set up",value:hooks.missing.joined(separator:", "))}
                 } header: {Text("Answering from this device")} footer: {if !hooks.missing.isEmpty {Text("Add a project with “make hooks project=<folder>” on the Mac.")}}.listRowBackground(Color.panel)
             }
+            if let alerts=store.alerts {
+                Section {
+                    toggle("questions","Questions",alerts.questions);toggle("approvals","Permission requests",alerts.approvals);toggle("failures","Failed tasks",alerts.failures)
+                    toggle("finished","Finished tasks",alerts.finished);toggle("messages","Every new message",alerts.messages);toggle("quota","Usage limits and resets",alerts.quota);toggle("quiet","Quiet hours",alerts.quiet)
+                    if alerts.quiet {clock("quietFrom","From",alerts.quietFrom);clock("quietTo","Until",alerts.quietTo)}
+                    Button("Allow notifications",systemImage:"bell") {Task {await store.allowNotifications()}}
+                } header: {Text("Alerts on this device")} footer: {Text(store.pushStatus)}.listRowBackground(Color.panel)
+            }
             Section("Paired devices") {
                 ForEach(store.devices,id:\.id) {device in
                     HStack {
@@ -78,6 +85,18 @@ struct ComputerSettingsView: View {
         .confirmationDialog("Remove \(computer.name)?",isPresented:$removing,titleVisibility:.visible) {
             Button("Remove",role:.destructive) {store.disconnect();dismiss()}
         } message: {Text("This device forgets its key. Nothing on the Mac is deleted.")}
+    }
+}
+
+extension ComputerSettingsView {
+    private func toggle(_ name:String,_ label:String,_ on:Bool) -> some View {Toggle(label,isOn:Binding(get:{on},set:{value in Task {await store.setAlert(name,value)}}))}
+    private func clock(_ name:String,_ label:String,_ value:String) -> some View {
+        let parts=value.split(separator:":").compactMap {Int($0)}
+        let date=Calendar.current.date(bySettingHour:parts.first ?? 0,minute:parts.last ?? 0,second:0,of:Date()) ?? Date()
+        return DatePicker(label,selection:Binding(get:{date},set:{next in
+            let time=Calendar.current.dateComponents([.hour,.minute],from:next)
+            Task {await store.setAlert(name,String(format:"%02d:%02d",time.hour ?? 0,time.minute ?? 0))}
+        }),displayedComponents:.hourAndMinute)
     }
 }
 

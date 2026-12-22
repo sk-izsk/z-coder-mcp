@@ -187,6 +187,14 @@ def discover(home: Path, metadata_cache=None):
     return list(results.values())
 
 
+PREFS = "COALESCE(p.pinned,0) AS pinned,COALESCE(p.muted,0) AS muted,COALESCE(p.title,'') AS custom_title"
+
+
+def renamed(row):
+    row = dict(row)
+    return {**row, "title": row["custom_title"] or row["title"]}
+
+
 class Catalog:
     def __init__(self, path, computer_id):
         self.path = str(path)
@@ -225,6 +233,9 @@ class Catalog:
             CREATE TABLE IF NOT EXISTS reads(
               device TEXT NOT NULL, provider TEXT NOT NULL, session TEXT NOT NULL, sequence INTEGER NOT NULL,
               PRIMARY KEY(device,provider,session));
+            CREATE TABLE IF NOT EXISTS chat_prefs(
+              provider TEXT NOT NULL, session TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0,
+              muted INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL DEFAULT '', PRIMARY KEY(provider,session));
             CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(text,content='messages',content_rowid='sequence');
             CREATE TRIGGER IF NOT EXISTS message_search_insert AFTER INSERT ON messages BEGIN
               INSERT INTO message_search(rowid,text) VALUES(new.sequence,new.text);
@@ -373,8 +384,24 @@ class Catalog:
 
     def session(self, provider, sid):
         with self.db() as db:
-            row = db.execute("SELECT * FROM sessions WHERE provider=? AND id=?", (provider, sid)).fetchone()
-            return dict(row) if row else None
+            row = db.execute("SELECT s.*," + PREFS + " FROM sessions s LEFT JOIN chat_prefs p ON p.provider=s.provider AND p.session=s.id WHERE s.provider=? AND s.id=?", (provider, sid)).fetchone()
+            return renamed(row) if row else None
+
+    def prefs(self, provider, sid, changes):
+        """Pin, mute and rename are shared by all of the user's devices. An empty title restores the original."""
+        if not isinstance(changes, dict) or not changes or set(changes) - {"pinned", "muted", "title"}:
+            raise ValueError("Choose what to change.")
+        if any(not isinstance(changes[k], bool) for k in changes if k != "title") or not isinstance(changes.get("title", ""), str) or len(changes.get("title", "")) > 120:
+            raise ValueError("Use a name of up to 120 characters.")
+        with self.lock, self.db() as db:
+            db.execute("INSERT OR IGNORE INTO chat_prefs(provider,session) VALUES(?,?)", (provider, sid))
+            for name, value in changes.items():
+                db.execute(f"UPDATE chat_prefs SET {name}=? WHERE provider=? AND session=?", (" ".join(value.split()) if name == "title" else int(value), provider, sid))
+            db.commit()
+
+    def muted(self):
+        with self.db() as db:
+            return {r[0] for r in db.execute("SELECT provider||':'||session FROM chat_prefs WHERE muted=1")}
 
     def page(self, provider, sid, before=None, limit=50):
         if not 1 <= limit <= 200 or (before is not None and (not isinstance(before, int) or before < 0)):
@@ -424,21 +451,24 @@ class Catalog:
         if not include_hidden:
             conditions.append("NOT EXISTS(SELECT 1 FROM visibility v WHERE v.device=? AND v.provider=s.provider AND v.session=s.id AND v.hidden=1)"); values.append(device)
         terms = query.casefold().split()[:12]
-        if terms and all(any(c.isalnum() for c in word) for word in terms):
-            conditions.append("s.rowid IN (SELECT rowid FROM session_search WHERE session_search MATCH ?)")
-            values.append(" AND ".join('"' + word.replace('"', '""') + '"*' for word in terms))
-        for word in query.casefold().split()[:12]:
-            conditions.append("LOWER(s.title||' '||s.cwd||' '||s.preview) LIKE ? ESCAPE '\\'")
-            values.append("%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+        if terms:
+            # Match what the provider recorded, or the name the user gave the chat.
+            likes = ["%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for word in terms]
+            recorded = ["LOWER(s.title||' '||s.cwd||' '||s.preview) LIKE ? ESCAPE '\\'"] * len(terms)
+            if all(any(c.isalnum() for c in word) for word in terms):
+                recorded.insert(0, "s.rowid IN (SELECT rowid FROM session_search WHERE session_search MATCH ?)")
+                values.append(" AND ".join('"' + word.replace('"', '""') + '"*' for word in terms))
+            conditions.append("((" + " AND ".join(recorded) + ") OR (" + " AND ".join(["LOWER(p.title||' '||s.cwd) LIKE ? ESCAPE '\\'"] * len(terms)) + "))")
+            values += likes + likes
         if before:
-            conditions.append("(s.updated<? OR (s.updated=? AND s.provider||':'||s.id<?))"); values += [before[0], before[0], before[1]]
+            conditions.append("(COALESCE(p.pinned,0),s.updated,s.provider||':'||s.id)<(?,?,?)"); values += before
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
         with self.db() as db:
             rows = db.execute("SELECT s.*,COALESCE((SELECT MAX(sequence) FROM messages m WHERE m.provider=s.provider AND m.session=s.id),0) AS latest_sequence,"
-                "COALESCE((SELECT sequence FROM reads r WHERE r.device=? AND r.provider=s.provider AND r.session=s.id),0) AS read_sequence FROM sessions s" +
-                where + " ORDER BY s.updated DESC,s.provider||':'||s.id DESC LIMIT ?", [device, *values, limit + 1]).fetchall()
-            result = [dict(r) for r in rows[:limit]]
-            cursor = [result[-1]["updated"], result[-1]["provider"] + ":" + result[-1]["id"]] if len(rows) > limit else None
+                "COALESCE((SELECT sequence FROM reads r WHERE r.device=? AND r.provider=s.provider AND r.session=s.id),0) AS read_sequence," + PREFS + " FROM sessions s LEFT JOIN chat_prefs p ON p.provider=s.provider AND p.session=s.id" +
+                where + " ORDER BY COALESCE(p.pinned,0) DESC,s.updated DESC,s.provider||':'||s.id DESC LIMIT ?", [device, *values, limit + 1]).fetchall()
+            result = [renamed(r) for r in rows[:limit]]
+            cursor = [result[-1]["pinned"], result[-1]["updated"], result[-1]["provider"] + ":" + result[-1]["id"]] if len(rows) > limit else None
             return result, cursor
 
     def open_questions(self, since):

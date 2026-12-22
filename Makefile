@@ -1,4 +1,4 @@
-.PHONY: test doctor serve install pair hooks
+.PHONY: test doctor serve install pair hooks push
 
 test:
 	python3 -m unittest discover -s tests -v
@@ -14,6 +14,9 @@ pair:
 
 hooks:
 	python3 -m tools.install_integrations --claude-project "$(project)"
+
+push:
+	python3 -m companion.push "$(services)" "$(key)"
 
 serve:
 	python3 -m companion.server

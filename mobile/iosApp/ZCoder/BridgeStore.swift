@@ -43,7 +43,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
     var notificationChat:String?
     var notificationUsage=false
     var resetMessage:String?
-    var pushStatus="Background push is not configured."
+    var pushStatus=""
     @ObservationIgnored private var saved:[String:SavedComputer]=[:]
     @ObservationIgnored private var pendingRemember=false
     @ObservationIgnored private var pendingLink=""
@@ -76,6 +76,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
     var waitingCount:Int {inboxes.values.reduce(0) {$0+$1.waiting.count}}
     var health:BridgeHealth?
     var devices:[PairedDevice]=[]
+    var alerts:AlertSettings?
     var hidden:Set<String>
     var uncertainKeys:Set<String>
     @ObservationIgnored private var connection:BridgeConnection?
@@ -153,7 +154,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
             polling?.cancel(); epoch += 1; selectionEpoch += 1; connection=next
             let attempt=epoch
             snapshot=nil; online=false; connecting=true; error=nil; keyRejected=false
-            activeKey=nil; history=nil; messages=[]; sending=false;selectedSession=nil;details=nil;usage=nil;notificationChat=nil;health=nil;devices=[]
+            activeKey=nil; history=nil; messages=[]; sending=false;selectedSession=nil;details=nil;usage=nil;notificationChat=nil;health=nil;devices=[];alerts=nil
             if await refresh(), attempt==epoch {
                 await configurePush()
                 do {if remember {try saveProfiles()}}
@@ -242,6 +243,18 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
         await refreshHealth(details:true)
         guard let connection else {return};let attempt=epoch
         if let text=try? await request(connection,"/api/pairing/devices"),let next=try? BridgeCodec.shared.devices(value:text),attempt==epoch {devices=next}
+        if let text=try? await request(connection,"/api/alerts"),let next=try? BridgeCodec.shared.alerts(value:text),attempt==epoch {alerts=next}
+    }
+    func setAlert(_ name:String,_ value:Any) async {
+        guard let connection else {return}
+        do {alerts=try BridgeCodec.shared.alerts(value:try await request(connection,"/api/alerts",body:json([name:value,"timezone":TimeZone.current.identifier])))}
+        catch {self.error="Couldn’t save that alert setting. Check the connection and try again."}
+    }
+    /// Pin, mute or rename, for all of the user's devices.
+    func setChat(_ key:String,_ name:String,_ value:Any) async {
+        guard let connection else {return}
+        do {_=try await request(connection,"/api/sessions/\(key)/prefs",body:json([name:value]));_=await refresh()}
+        catch {inboxNote="Couldn’t save that. Check the connection and try again."}
     }
     func revoke(_ device:PairedDevice) async {
         guard let connection else {return}
@@ -346,7 +359,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
         if status=="online" {defaults.set(status,forKey:"presence:"+computer);defaults.set(Date().timeIntervalSince1970,forKey:"seen:"+computer);defaults.set(0,forKey:"miss:"+computer);return}
         let misses=defaults.integer(forKey:"miss:"+computer)+1;defaults.set(misses,forKey:"miss:"+computer)
         guard previous != nil,previous != status,status=="pair_again" || (misses>=3 && Date().timeIntervalSince1970-defaults.double(forKey:"seen:"+computer)>45) else {return}
-        let content=UNMutableNotificationContent();content.title=name;content.body=status=="pair_again" ? "Pair again · device trust expired or was revoked":"Computer offline · waiting to reconnect";content.sound = .default;content.userInfo=["computer":computer,"session":""]
+        let content=UNMutableNotificationContent();content.title=name;content.body=status=="pair_again" ? "Pair again. This device is no longer trusted.":"Offline. Waiting to reconnect.";content.sound = .default;content.userInfo=["computer":computer,"session":""]
         Task {do {try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:computer+":connection",content:content,trigger:nil));defaults.set(status,forKey:"presence:"+computer)} catch {}}
     }
     private func configurePush() async {
@@ -356,17 +369,17 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
             let data=try JSONSerialization.jsonObject(with:Data(text.utf8)) as? [String:Any]
             let configured=(data?["ios"] as? [String:Any])?["configured"] as? Bool ?? false
             if configured && Bundle.main.object(forInfoDictionaryKey:"ZCoderRemotePushEnabled") as? Bool == true {
-                pushStatus="Remote push configured; waiting for Apple registration."
+                pushStatus="Waiting for Apple to confirm background alerts."
                 UIApplication.shared.registerForRemoteNotifications()
                 if let token=BridgeNotificationRouter.shared.apnsToken {await registerAPNS(token)}
-            } else {pushStatus="Foreground alerts available. Remote push needs an APNs-configured signed build; LiveContainer cannot receive remote push."}
+            } else {pushStatus="Alerts show while Z Coder is open. Alerts in the background need a signed app from an Apple developer account."}
         } catch {pushStatus="Notification configuration unavailable."}
     }
     func registerAPNS(_ token:String) async {
         guard let connection else {return}
         do {
             let body=String(data:try JSONSerialization.data(withJSONObject:["platform":"ios","token":token]),encoding:.utf8)!
-            _=try await request(connection,"/api/push/register",body:body);pushStatus="Apple push registered."
+            _=try await request(connection,"/api/push/register",body:body);pushStatus="Background alerts are on."
         } catch {pushStatus="Apple push registration could not reach this computer."}
     }
     func allowNotifications() async {
@@ -393,6 +406,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
                     let text=try await request(connection,"/api/sessions/"+key+"/messages?limit=1")
                     let history=try BridgeCodec.shared.history(value:text)
                     if let question=history.questions.first(where:{$0.id==requestID && $0.canResolve && $0.state=="pending"}),question.kind != "approval",question.questions.count==1,!question.questions[0].multiSelect {
+                        content.body=question.questions[0].text
                         let choices=Array(question.questions[0].options.prefix(3))
                         let actions=choices.enumerated().map {index,choice in UNNotificationAction(identifier:"choice-\(index)",title:choice,options:[.authenticationRequired])}
                         let category="question-"+requestID
@@ -481,7 +495,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
             let identity="initialResets:"+computer+":"+(account.accountBinding ?? account.provider+account.label)
             if UserDefaults.standard.bool(forKey:identity) {continue}
             if count>0 {
-                let content=UNMutableNotificationContent();content.title=account.label+" · saved resets";content.body="\(count) banked resets reported. Review them in Usage.";content.sound = .default;content.userInfo=["computer":computer,"session":"@usage","kind":"reset_available"]
+                let content=UNMutableNotificationContent();content.title=account.label+": saved resets";content.body="\(count) saved resets available. See Usage.";content.sound = .default;content.userInfo=["computer":computer,"session":"@usage","kind":"reset_available"]
                 do {try await center.add(UNNotificationRequest(identifier:identity,content:content,trigger:nil))} catch {continue}
             }
             UserDefaults.standard.set(true,forKey:identity)

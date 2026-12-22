@@ -133,7 +133,7 @@ def handler(app, allowed_hosts):
                         if len(raw) > 1000:
                             raise ValueError()
                         cursor = json.loads(base64.urlsafe_b64decode(raw.encode()))
-                        if not isinstance(cursor, list) or len(cursor) != 2 or not isinstance(cursor[0], (float, int)) or not isinstance(cursor[1], str):
+                        if not isinstance(cursor, list) or len(cursor) != 3 or cursor[0] not in (0, 1) or not isinstance(cursor[1], (float, int)) or not isinstance(cursor[2], str):
                             raise ValueError()
                 except (ValueError, TypeError, UnicodeError):
                     raise Problem(400, "Invalid conversation cursor or filter.")
@@ -151,7 +151,10 @@ def handler(app, allowed_hosts):
                     after = int(query["after"][0]) if "after" in query else None
                     result = app.events.page(after)
                 except ValueError: raise Problem(400,"Invalid event cursor.")
-                return self.respond(200,result)
+                return self.respond(200,{**result,"events":[e for e in result["events"] if app.alert_wanted(device,e)]})
+            if path == "/api/alerts" and self.command in ("GET", "POST"):
+                try: return self.respond(200, app.events.alerts(device, self.body() if self.command == "POST" else None))
+                except ValueError as error: raise Problem(400, str(error))
             if path == "/api/inbox" and self.command == "GET":
                 return self.respond(200, app.inbox(device))
             if path in ("/api/inbox/dismiss", "/api/presence") and self.command == "POST":
@@ -211,11 +214,13 @@ def handler(app, allowed_hosts):
                         cost=app.thread_costs.get(session["id"])
                         if cost:details["cost"]=cost
                     return self.respond(200, details)
-                if parts[4] in ("read", "visibility") and self.command == "POST":
+                if parts[4] in ("read", "visibility", "prefs") and self.command == "POST":
                     body = self.body()
                     try:
                         if parts[4] == "read":
                             app.runtime.catalog.read(device, session["provider"], session["id"], body.get("sequence"))
+                        elif parts[4] == "prefs":
+                            app.runtime.catalog.prefs(session["provider"], session["id"], body)
                         else:
                             if not isinstance(body.get("hidden"), bool):
                                 raise ValueError("Expected a hidden flag.")

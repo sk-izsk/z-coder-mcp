@@ -8,6 +8,8 @@ import sqlite3
 import threading
 import time
 
+from companion.alerts import DEFAULTS, changed
+
 
 def stamp(value):
     try:
@@ -23,7 +25,8 @@ class EventStore:
             db.executescript('''CREATE TABLE IF NOT EXISTS events(sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                 identity TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, created REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS observations(identity TEXT PRIMARY KEY, value TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS dismissed(device TEXT NOT NULL, sequence INTEGER NOT NULL, PRIMARY KEY(device,sequence));''')
+                CREATE TABLE IF NOT EXISTS dismissed(device TEXT NOT NULL, sequence INTEGER NOT NULL, PRIMARY KEY(device,sequence));
+                CREATE TABLE IF NOT EXISTS alerts(device TEXT PRIMARY KEY, payload TEXT NOT NULL);''')
         self.path.chmod(0o600)
 
     def db(self):
@@ -68,6 +71,16 @@ class EventStore:
         with self.lock, self.db() as db:
             db.executemany('INSERT OR IGNORE INTO dismissed VALUES(?,?)', [(device, s) for s in sequences]); db.commit()
 
+    def alerts(self, device, changes=None):
+        """This device's alert settings, after any changes."""
+        with self.lock, self.db() as db:
+            row = db.execute('SELECT payload FROM alerts WHERE device=?', (device,)).fetchone()
+            settings = {**DEFAULTS, **(json.loads(row[0]) if row else {})}
+            if changes is not None:
+                settings = changed(settings, changes)
+                db.execute('INSERT OR REPLACE INTO alerts VALUES(?,?)', (device, json.dumps(settings))); db.commit()
+        return settings
+
     def usage(self, snapshot):
         now = time.time()
         for account in snapshot.get('accounts', []):
@@ -80,17 +93,20 @@ class EventStore:
                 previous = self.observe(key, window)
                 if not previous: continue
                 used, old_used = window.get('usedPercent'), previous.get('usedPercent')
+                known=isinstance(used,(int,float)) and isinstance(old_used,(int,float))
+                if known:
+                    level=next((n for n in (95,80) if old_used<n<=used),None)
+                    if level:self.append(f'{key}:low:{level}:{window.get("resetsAt")}','quota_low',{'title':f'{label}: {window["label"].lower()} almost used','body':f'{100-used:g}% left.','provider':account['provider']})
                 old_reset, new_reset = stamp(previous.get('resetsAt')), stamp(window.get('resetsAt'))
                 # Percent drops can be rolling-window recovery. Say what the provider reported,
                 # not which promotion caused it; a changed deadline alone proves nothing.
                 scheduled = old_reset is not None and old_reset <= now and new_reset is not None and new_reset > old_reset
-                known=isinstance(used,(int,float)) and isinstance(old_used,(int,float))
                 decrease=old_used-used if known else None
                 if scheduled or (decrease is not None and decrease>=5):
                     kind='usage_reset' if scheduled and decrease is not None and decrease>0 else 'usage_window_updated' if scheduled else 'usage_recovered'
                     body=f'Provider reports {100-used:g}% remaining.' if isinstance(used,(int,float)) else 'The provider reported a new quota window. Check Usage for details.'
                     self.append(f'{key}:{kind}:{window.get("resetsAt")}:{used}',kind,
-                        {'title':f'{label} · {window["label"]}','body':body,'provider':account['provider']})
+                        {'title':f'{label}: {window["label"].lower()}','body':body,'provider':account['provider']})
             resets = account.get('resets') or {}
             if resets.get('availability') != 'reported': continue
             current = [r for r in resets.get('credits', []) if r.get('status') == 'available' and (stamp(r.get('expiresAt')) is None or stamp(r['expiresAt'])>now)]
@@ -99,11 +115,11 @@ class EventStore:
             for credit in current:
                 if previous and credit['id'] in previous['ids']: continue
                 self.append(f'reset-available:{base}:{credit["id"]}', 'reset_available',
-                    {'title': f'{label} · reset available', 'body': credit['title'], 'provider': account['provider'], 'creditId': credit['id']})
+                    {'title': f'{label}: reset available', 'body': credit['title'], 'provider': account['provider'], 'creditId': credit['id']})
             count = resets.get('availableCount')
             if not current and isinstance(count, int) and count>0 and (not previous or count> (previous.get('count') or 0)):
                 self.append(f'reset-count:{base}:{count}:{datetime.now(timezone.utc).date()}', 'reset_available',
-                    {'title': f'{label} · reset available', 'body': f'{count} banked resets reported. Review in Usage.', 'provider': account['provider']})
+                    {'title': f'{label}: reset available', 'body': f'{count} banked resets reported. Review in Usage.', 'provider': account['provider']})
 
 
 class EventPump:
@@ -116,7 +132,7 @@ class EventPump:
         if self.thread: self.thread.join(timeout=2)
     def loop(self):
         while not self.stop_event.is_set():
-            try: self.scan(); self.app.push.flush(self.app.events,self.app.pairing)
+            try: self.scan(); self.app.push.flush(self.app.events,self.app.pairing,self.app.alert_wanted)
             except Exception: pass  # One unavailable transcript must not terminate event collection.
             self.stop_event.wait(5)
     def scan(self):

@@ -19,7 +19,9 @@ import org.json.JSONObject
 internal object BridgeNotifications {
     fun schedule(context:Context) {
         val manager=context.getSystemService(NotificationManager::class.java)
-        listOf("messages" to "Chat messages","questions" to "Questions needing an answer","usage" to "Usage and resets","connection" to "Computer connection").forEach {(id,name)->
+        manager.deleteNotificationChannel("questions") // Before 0.4. A channel cannot be made louder once it exists.
+        manager.createNotificationChannel(NotificationChannel("needs_you","Questions and permissions",NotificationManager.IMPORTANCE_HIGH))
+        listOf("messages" to "Chats","usage" to "Usage and resets","connection" to "Computer connection").forEach {(id,name)->
             manager.createNotificationChannel(NotificationChannel(id,name,NotificationManager.IMPORTANCE_DEFAULT))
         }
         WorkManager.getInstance(context).enqueueUniquePeriodicWork("bridge-check",ExistingPeriodicWorkPolicy.KEEP,
@@ -44,7 +46,7 @@ internal object BridgeNotifications {
         if(previous==state || previous==null || (!pairAgain && (misses<3 || now-prefs.getLong("last:$computer",now)<45000))) return
         if(!allowed(context)) return
         val note=NotificationCompat.Builder(context,"connection").setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(name).setContentText(if(pairAgain) "Pair again · device trust expired or was revoked" else "Computer offline · waiting to reconnect")
+            .setContentTitle(name).setContentText(if(pairAgain) "Pair again. This phone is no longer trusted." else "Offline. Waiting to reconnect.")
             .setContentIntent(pending(context,computer,null)).setAutoCancel(true).build()
         context.getSystemService(NotificationManager::class.java).notify((computer+":connection").hashCode(),note)
         prefs.edit().putString(computer,state).apply()
@@ -59,13 +61,26 @@ internal object BridgeNotifications {
             if(prefs.getBoolean(identity,false)) continue
             if(count>0) {
                 val note=NotificationCompat.Builder(context,"usage").setSmallIcon(R.drawable.ic_notification)
-                    .setContentTitle(account.label+" · saved resets").setContentText("$count banked resets reported. Review them in Usage.")
+                    .setContentTitle(account.label+": saved resets").setContentText("$count saved resets available. See Usage.")
                     .setContentIntent(pending(context,computer,"@usage")).setOnlyAlertOnce(true).setAutoCancel(true).build()
                 context.getSystemService(NotificationManager::class.java).notify((identity+":initial-resets").hashCode(),note)
             }
             prefs.edit().putBoolean(identity,true).apply()
         }
     }
+    private fun channel(kind:String)=when(kind) {"question","approval"->"needs_you";"message","finished","failed"->"messages";else->"usage"}
+    private fun reply(context:Context,label:String,target:PendingIntent)=NotificationCompat.Action.Builder(R.drawable.ic_send,label,target)
+        .addRemoteInput(RemoteInput.Builder("text").setLabel(label).build()).setAuthenticationRequired(true).build()
+    /** The lock screen shows only the generic line unless the user lets Android show private content. */
+    private fun note(context:Context,computer:String,kind:String,key:String?):NotificationCompat.Builder {
+        fun base()=NotificationCompat.Builder(context,channel(kind)).setSmallIcon(R.drawable.ic_notification).setContentTitle("Z Coder").setContentText(BridgeCodec.alertText(kind))
+        return base().setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(base().build())
+            .setContentIntent(pending(context,computer,if(channel(kind)=="usage") "@usage" else key)).setAutoCancel(true).setOnlyAlertOnce(true)
+    }
+    private fun show(context:Context,computer:String,kind:String,key:String?,sequence:Long,builder:NotificationCompat.Builder)=
+        context.getSystemService(NotificationManager::class.java).notify(if(channel(kind)=="messages" && key!=null) (computer+":message:"+key).hashCode() else (computer+":"+sequence).hashCode(),builder.build())
+    /** For a push that arrived while the Mac itself cannot be reached. */
+    fun generic(context:Context,computer:String,kind:String,key:String?,sequence:Long)=show(context,computer,kind,key,sequence,note(context,computer,kind,key))
     suspend fun poll(context:Context,connection:BridgeConnection,computer:String,device:String) {
         if(computer.isEmpty()) return
         val prefs=context.getSharedPreferences("bridge_events",Context.MODE_PRIVATE)
@@ -76,41 +91,46 @@ internal object BridgeNotifications {
         if(events.length()>0 && !allowed(context)) return // Preserve pending events until permission exists.
         for(i in 0 until events.length()) {
             val event=events.getJSONObject(i);val kind=event.getString("kind");val key=event.optString("sessionKey").takeIf {it.isNotEmpty()}
-            val channel=when(kind) {"question","approval"->"questions";"message","finished","failed"->"messages";else->"usage"}
-            val builder=NotificationCompat.Builder(context,channel).setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle(event.optString("title","Z Coder")).setContentText(event.optString("body"))
-                .setContentIntent(pending(context,computer,if(channel=="usage") "@usage" else key)).setAutoCancel(true).setOnlyAlertOnce(true)
-            if(channel=="messages" && key!=null) {
-                builder.addAction(NotificationCompat.Action.Builder(android.R.drawable.ic_menu_send,"Reply",pending(context,computer,key,reply=true))
-                    .addRemoteInput(RemoteInput.Builder("text").setLabel("Reply to this chat").build()).setAuthenticationRequired(true).build())
-            }
-            if(kind=="question" && key!=null) {
-                runCatching {
-                    val history=BridgeCodec.history(request(connection,"/api/sessions/$key/messages?limit=1",deviceId=device))
-                    val question=history.questions.firstOrNull {it.id==event.optString("requestId") && it.canResolve && it.state=="pending"}
-                    if(question!=null && question.kind!="approval" && question.questions.size==1 && !question.questions[0].multiSelect) {
-                        question.questions[0].options.take(3).forEach {choice->builder.addAction(NotificationCompat.Action.Builder(0,choice,pending(context,computer,key,question.id,choice)).setAuthenticationRequired(true).build())}
-                    }
+            val builder=note(context,computer,kind,key).setContentTitle(event.optString("title","Z Coder")).setContentText(event.optString("body"))
+            if(channel(kind)=="messages" && key!=null) builder.addAction(reply(context,"Reply",pending(context,computer,key,reply=true)))
+            if(channel(kind)=="needs_you" && key!=null) runCatching {
+                val open=BridgeCodec.inbox(request(connection,"/api/inbox",deviceId=device)).waiting.firstOrNull {it.id==event.optString("requestId") && it.canResolve}
+                val question=open?.questions?.singleOrNull()
+                if(open!=null && question!=null && !question.multiSelect) {
+                    val approval=open.approval;val text=approval?.let {listOf(it.note,it.command,it.riskLabel).filter(String::isNotBlank).joinToString("\n")} ?: question.text
+                    builder.setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                    // A high-risk permission is only given after opening it and reading the whole request.
+                    val choices=question.options.filter {approval?.risk!="high" || it!="Allow once"}.take(if(open.allowText) 2 else 3)
+                    choices.forEach {choice->builder.addAction(NotificationCompat.Action.Builder(0,choice,pending(context,computer,key,open.id,choice)).setAuthenticationRequired(true).build())}
+                    if(open.allowText) builder.addAction(reply(context,"Answer",pending(context,computer,key,open.id,reply=true)))
                 }
             }
-            context.getSystemService(NotificationManager::class.java).notify(if(channel=="messages" && key!=null) (computer+":message:"+key).hashCode() else (computer+":"+event.getLong("sequence")).hashCode(),builder.build())
+            show(context,computer,kind,key,event.getLong("sequence"),builder)
         }
         prefs.edit().putLong(cursorKey,data.getLong("cursor")).apply()
     }
 }
 
+/** Fetches events from every paired Mac, or one. Returns the Macs that could not be reached. */
+internal suspend fun checkEvents(context:Context,only:String?=null):List<SavedComputer> {
+    val device=context.getSharedPreferences("bridge_ui",Context.MODE_PRIVATE).getString("device","default")!!
+    return SavedComputer.all(ConnectionVault(context)).filter {only==null || it.id==only}.filterNot {computer->
+        suspend fun check(link:String) {
+            val connection=BridgeCodec.connection(link)
+            BridgeNotifications.poll(context,connection,computer.id,device);BridgePush.register(context,connection,device)
+        }
+        try {
+            try {check(computer.link)} catch(cancel:CancellationException) {throw cancel}
+            catch(error:Exception) {check(relocate(computer.id,computer.link,computer.addresses,device) ?: throw error)}
+            true
+        } catch(cancel:CancellationException) {throw cancel} catch(_:Exception) {false}
+    }
+}
+
 class BridgeCheckWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params) {
     override suspend fun doWork():Result {
-        val context=applicationContext
-        val computers=runCatching {SavedComputer.all(ConnectionVault(context))}.getOrElse {return Result.failure()}
-        val device=context.getSharedPreferences("bridge_ui",Context.MODE_PRIVATE).getString("device","default")!!
-        for(computer in computers) {
-            suspend fun check(link:String) {BridgeNotifications.poll(context,BridgeCodec.connection(link),computer.id,device);BridgeNotifications.presence(context,computer.id,computer.name,true)}
-            try {
-                try {check(computer.link)} catch(cancel:CancellationException) {throw cancel}
-                catch(error:Exception) {check(relocate(computer.id,computer.link,computer.addresses,device) ?: throw error)}
-            } catch(cancel:CancellationException) {throw cancel} catch(_:Exception) {BridgeNotifications.presence(context,computer.id,computer.name,false)}
-        }
+        val missing=runCatching {checkEvents(applicationContext)}.getOrElse {if(it is CancellationException) throw it;return Result.failure()}.map {it.id}
+        SavedComputer.all(ConnectionVault(applicationContext)).forEach {BridgeNotifications.presence(applicationContext,it.id,it.name,it.id !in missing)}
         return Result.success()
     }
 }
@@ -133,12 +153,15 @@ class BridgeReplyReceiver:BroadcastReceiver() {
                 if(choice!=null && requestId!=null) {
                     val history=BridgeCodec.history(request(connection,"/api/sessions/$key/messages?limit=1",deviceId=device))
                     val question=history.questions.firstOrNull {it.id==requestId && it.canResolve && it.state=="pending"} ?: return@launch
-                    if(question.questions.size!=1 || question.questions[0].multiSelect || choice !in question.questions[0].options) return@launch
+                    if(question.questions.size!=1 || question.questions[0].multiSelect || choice !in question.questions[0].options || question.approval?.risk=="high" && choice!="Deny") return@launch
                     path="/api/sessions/$key/questions/$requestId/answer";body=BridgeCodec.answer(mapOf(question.questions[0].text to listOf(choice)))
                 } else {
                     val text=RemoteInput.getResultsFromIntent(intent)?.getCharSequence("text")?.toString() ?: return@launch
                     if(text.isBlank() || text.length>8000) return@launch
-                    path="/api/sessions/$key/messages";body=BridgeCodec.command(text,UUID.randomUUID().toString())
+                    if(requestId!=null) {
+                        val question=BridgeCodec.history(request(connection,"/api/sessions/$key/messages?limit=1",deviceId=device)).questions.firstOrNull {it.id==requestId && it.allowText}?.questions?.singleOrNull() ?: return@launch
+                        path="/api/sessions/$key/questions/$requestId/answer";body=BridgeCodec.answer(emptyMap(),mapOf(question.text to text.take(4000)))
+                    } else {path="/api/sessions/$key/messages";body=BridgeCodec.command(text,UUID.randomUUID().toString())}
                 }
                 val receipt=BridgeCodec.receipt(request(connection,path,body,device))
                 val note=NotificationCompat.Builder(context,"messages").setSmallIcon(R.drawable.ic_notification)
@@ -154,20 +177,39 @@ class BridgeReplyReceiver:BroadcastReceiver() {
     }
 }
 
+/** Firebase is set up from the user's own project, whose public settings come from their Mac. */
+internal object BridgePush {
+    fun start(context:Context):Boolean {
+        if(com.google.firebase.FirebaseApp.getApps(context).isNotEmpty()) return true
+        val saved=context.getSharedPreferences("bridge_push",Context.MODE_PRIVATE).getString("firebase",null) ?: return false
+        val options=runCatching {JSONObject(saved).let {com.google.firebase.FirebaseOptions.Builder().setProjectId(it.getString("projectId")).setApplicationId(it.getString("applicationId"))
+            .setApiKey(it.getString("apiKey")).setGcmSenderId(it.getString("senderId")).build()}}.getOrNull() ?: return false
+        com.google.firebase.FirebaseApp.initializeApp(context,options);return true
+    }
+    /** Returns what to tell the user about background alerts from this Mac. */
+    suspend fun register(context:Context,connection:BridgeConnection,device:String):String = try {
+        val android=JSONObject(request(connection,"/api/push/config",deviceId=device)).getJSONObject("android")
+        if(!android.optBoolean("configured")) "In the background, Android checks for alerts about every 15 minutes. For instant alerts, set up push on the Mac."
+        else {
+            context.getSharedPreferences("bridge_push",Context.MODE_PRIVATE).edit().putString("firebase",android.getJSONObject("firebase").toString()).apply()
+            start(context)
+            val token=suspendCancellableCoroutine<String> {next->
+                com.google.firebase.messaging.FirebaseMessaging.getInstance().token.addOnSuccessListener {if(next.isActive) next.resumeWith(Result.success(it))}.addOnFailureListener {if(next.isActive) next.resumeWith(Result.failure(it))}
+            }
+            request(connection,"/api/push/register",JSONObject().put("platform","android").put("token",token).toString(),device);"Instant alerts are on."
+        }
+    } catch(cancel:CancellationException) {throw cancel} catch(_:Exception) {"Instant alerts could not be set up. Z Coder tries again the next time it connects."}
+}
+
+/** A push can start the app without its screens, so Firebase has to be ready here. */
+class ZCoderApplication:Application() {override fun onCreate() {super.onCreate();BridgePush.start(this)}}
 
 class BridgePushService:com.google.firebase.messaging.FirebaseMessagingService() {
-    override fun onNewToken(token:String) {
-        getSharedPreferences("bridge_push",Context.MODE_PRIVATE).edit().putString("token",token).apply()
-    }
     override fun onMessageReceived(message:com.google.firebase.messaging.RemoteMessage) {
         val computer=message.data["computer"] ?: return
         if(!BridgeNotifications.allowed(this)) return
-        // Show immediately even when the VPN/computer cannot currently be reached; opening refreshes authenticated history.
-        val intent=Intent(this,MainActivity::class.java).putExtra("computer",computer).putExtra("session",if(message.data["kind"]?.startsWith("usage")==true || message.data["kind"]=="reset_available") "@usage" else message.data["session"])
-        val note=NotificationCompat.Builder(this,if(message.data["kind"]?.startsWith("usage")==true || message.data["kind"]=="reset_available") "usage" else "messages")
-            .setSmallIcon(R.drawable.ic_notification).setContentTitle("Z Coder").setContentText("New activity on your computer").setOnlyAlertOnce(true)
-            .setContentIntent(PendingIntent.getActivity(this,(computer+message.data["sequence"]).hashCode(),intent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)).setAutoCancel(true).build()
-        getSystemService(NotificationManager::class.java).notify(if(message.data["kind"]=="message") (computer+":message:"+message.data["session"]).hashCode() else (computer+":"+message.data["sequence"]).hashCode(),note)
-        WorkManager.getInstance(this).enqueue(OneTimeWorkRequestBuilder<BridgeCheckWorker>().setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build())
+        // The push says only what kind of thing happened. Fetch the rest from the Mac; without it, show the generic line.
+        val reached=runBlocking {withTimeoutOrNull(8000) {runCatching {checkEvents(this@BridgePushService,computer).isEmpty()}.getOrDefault(false)}}
+        if(reached!=true) BridgeNotifications.generic(this,computer,message.data["kind"].orEmpty(),message.data["session"]?.takeIf {it.isNotEmpty()},message.data["sequence"]?.toLongOrNull() ?: 0)
     }
 }

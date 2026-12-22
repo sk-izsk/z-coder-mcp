@@ -20,7 +20,7 @@ def specification(port=47931):
     existing=Path.home()/'Library/LaunchAgents'/f'{LABEL}.plist'
     try:previous=plistlib.loads(existing.read_bytes()).get('EnvironmentVariables',{})
     except (OSError,ValueError):previous={}
-    for name in ('ZCODER_FIREBASE_PROJECT_ID','ZCODER_FIREBASE_APP_ID','ZCODER_FIREBASE_API_KEY','ZCODER_FIREBASE_SENDER_ID','GOOGLE_APPLICATION_CREDENTIALS','APNS_KEY_ID','APNS_TEAM_ID','APNS_AUTH_KEY','APNS_TOPIC','APNS_SANDBOX'):
+    for name in ('APNS_KEY_ID','APNS_TEAM_ID','APNS_AUTH_KEY','APNS_TOPIC','APNS_SANDBOX'):
         if name in os.environ:
             if os.environ[name]:environment[name]=os.environ[name]
         elif previous.get(name):environment[name]=previous[name]

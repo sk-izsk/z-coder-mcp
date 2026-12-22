@@ -91,7 +91,7 @@ class QuestionBridge:
         for path in self.directory.glob("*.json"):
             try:
                 item = json.loads(path.read_text())
-                if session_id not in (None, item["sessionId"]) or item["status"] != "pending" or item["expiresAt"] <= time.time():
+                if session_id not in (None, item["sessionId"]) or item["status"] != "pending" or item["expiresAt"] <= time.time() or path.with_suffix(".answer").exists():
                     continue
                 os.kill(item["pid"], 0)
                 result.append({"id": item["id"], "questions": [

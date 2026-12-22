@@ -5,6 +5,8 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -84,7 +86,6 @@ import com.google.mlkit.vision.barcode.common.Barcode
                 TextButton({if(state.selectedComputer!=computer.id) model.switchComputer(computer.id);openSettings()}) {Text("Settings")}
             }
         }}
-        item {Quiet(state.pushStatus)}
     }
 }
 
@@ -92,6 +93,16 @@ import com.google.mlkit.vision.barcode.common.Barcode
 
 @Composable internal fun Fact(name:String,value:String) = Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
     Text(name,Modifier.weight(1f),color=MaterialTheme.colorScheme.onSurfaceVariant);Text(value,Modifier.weight(1.4f))
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun TimeButton(label:String,value:String,set:(String)->Unit) {
+    var open by remember {mutableStateOf(false)};val (hour,minute)=value.split(":").map {it.toInt()}
+    OutlinedButton({open=true}) {Text("$label $value")}
+    if(open) {
+        val picker=rememberTimePickerState(hour,minute)
+        AlertDialog({open=false},title={Text(label)},text={TimeInput(picker)},confirmButton={TextButton({set("%02d:%02d".format(java.util.Locale.ROOT,picker.hour,picker.minute));open=false}) {Text("Save")}},dismissButton={TextButton({open=false}) {Text("Cancel")}})
+    }
 }
 
 @Composable internal fun ComputerSettings(state:BridgeUiState,model:BridgeViewModel,close:()->Unit) {
@@ -113,6 +124,17 @@ import com.google.mlkit.vision.barcode.common.Barcode
             Quiet(if(hooks.projects.isEmpty()) "Not set up for any Claude project yet." else "Set up for "+hooks.projects.joinToString())
             if(hooks.missing.isNotEmpty()) Quiet("Not set up for "+hooks.missing.joinToString()+". Add a project with “make hooks project=<folder>” on the Mac.")
         }}}
+        state.alerts?.let {alerts->
+            item {SectionTitle("Alerts on this phone")}
+            item {Panel {
+                listOf(Triple("questions","Questions",alerts.questions),Triple("approvals","Permission requests",alerts.approvals),Triple("failures","Failed tasks",alerts.failures),
+                    Triple("finished","Finished tasks",alerts.finished),Triple("messages","Every new message",alerts.messages),Triple("quota","Usage limits and resets",alerts.quota),Triple("quiet","Quiet hours",alerts.quiet)).forEach {(name,label,on)->
+                    Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(on,role=Role.Switch) {model.setAlert(name,it)},verticalAlignment=Alignment.CenterVertically) {Text(label,Modifier.weight(1f));Switch(on,null)}
+                }
+                if(alerts.quiet) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {TimeButton("From",alerts.quietFrom) {model.setAlert("quietFrom",it)};TimeButton("Until",alerts.quietTo) {model.setAlert("quietTo",it)}}
+                if(state.pushStatus.isNotEmpty()) Quiet(state.pushStatus)
+            }}
+        }
         item {SectionTitle("Paired devices")}
         items(state.devices,key={it.id}) {device->Panel {
             Row(verticalAlignment=Alignment.CenterVertically) {

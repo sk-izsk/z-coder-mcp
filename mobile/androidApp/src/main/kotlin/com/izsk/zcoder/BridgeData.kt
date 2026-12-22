@@ -121,7 +121,7 @@ data class DraftFile(val id:String,val name:String,val path:String,val size:Long
 data class ComputerProfile(val id: String, val name: String, val status: String = "reconnecting")
 
 data class BridgeUiState(
-    val pushStatus:String="Foreground alerts and deferred background LAN checks. Remote push is not configured.",
+    val pushStatus:String="",
     val files:Map<String,List<DraftFile>> = emptyMap(),
     val computers: List<ComputerProfile> = emptyList(), val selectedComputer: String? = null,
     val snapshot: BridgeSnapshot? = null, val online: Boolean = false, val connecting: Boolean = false,
@@ -135,7 +135,7 @@ data class BridgeUiState(
     val usage: UsageSnapshot? = null, val loadingMoreChats: Boolean = false,
     val viewingEarlier: Boolean = false, val hasNewer: Boolean = false,
     val inboxes:Map<String,BridgeInbox> = emptyMap(),val answering:Set<String> = emptySet(),val inboxNote:String?=null,
-    val health: BridgeHealth? = null, val devices: List<PairedDevice> = emptyList(),
+    val health: BridgeHealth? = null, val devices: List<PairedDevice> = emptyList(),val alerts:AlertSettings?=null,
 )
 
 class BridgeViewModel(application: Application) : AndroidViewModel(application) {
@@ -235,7 +235,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         poll?.cancel(); epoch++; activeEpoch++; connection = next
         mutable.value = mutable.value.copy(connecting = true, online = false, error = null, keyRejected = false,
             snapshot = null, activeKey = null, history = null, messages = emptyList(), sending = false,
-            activeSession = null, details = null, usage = null, selectedComputer=saved.values.find {it.link==link.trim()}?.id, health = null, devices = emptyList())
+            activeSession = null, details = null, usage = null, selectedComputer=saved.values.find {it.link==link.trim()}?.id, health = null, devices = emptyList(), alerts = null)
         val attempt = epoch
         viewModelScope.launch {
             if (refresh() && attempt == epoch) {
@@ -275,24 +275,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
     private suspend fun configurePush() {
-        val current=connection ?: return
-        try {
-            val config=org.json.JSONObject(call(current,"/api/push/config")).getJSONObject("android")
-            if(!config.optBoolean("configured")) {mutable.value=mutable.value.copy(pushStatus="Remote push not configured. Foreground alerts and deferred LAN background checks are available.");return}
-            val firebase=config.getJSONObject("firebase")
-            val application=getApplication<Application>()
-            if(com.google.firebase.FirebaseApp.getApps(application).isEmpty()) {
-                val options=com.google.firebase.FirebaseOptions.Builder().setProjectId(firebase.getString("projectId")).setApplicationId(firebase.getString("applicationId"))
-                    .setApiKey(firebase.getString("apiKey")).setGcmSenderId(firebase.getString("senderId")).build()
-                com.google.firebase.FirebaseApp.initializeApp(application,options)
-            }
-            val token=kotlinx.coroutines.suspendCancellableCoroutine<String> {continuation->
-                com.google.firebase.messaging.FirebaseMessaging.getInstance().token.addOnSuccessListener {if(continuation.isActive) continuation.resumeWith(Result.success(it))}
-                    .addOnFailureListener {if(continuation.isActive) continuation.resumeWith(Result.failure(it))}
-            }
-            call(current,"/api/push/register",org.json.JSONObject().put("platform","android").put("token",token).toString())
-            mutable.value=mutable.value.copy(pushStatus="Firebase push registered for this computer.")
-        } catch(cancel:CancellationException) {throw cancel} catch(_:Exception) { }
+        mutable.value=mutable.value.copy(pushStatus=BridgePush.register(getApplication(),connection ?: return,deviceId))
     }
     private fun link(computer:String):BridgeConnection? = if(computer==mutable.value.selectedComputer) connection else saved[computer]?.let {BridgeCodec.connection(it.link)}
     private suspend fun loadInbox(computer:String) {
@@ -338,6 +321,24 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             refreshHealth(true)
             runCatching {BridgeCodec.devices(call(current,"/api/pairing/devices"))}.onSuccess {if(attempt==epoch) mutable.value=mutable.value.copy(devices=it)}
+            runCatching {BridgeCodec.alerts(call(current,"/api/alerts"))}.onSuccess {if(attempt==epoch) mutable.value=mutable.value.copy(alerts=it)}
+        }
+    }
+    fun setAlert(name:String,value:Any) {
+        val current=connection ?: return
+        viewModelScope.launch {
+            try {
+                val body=org.json.JSONObject().put(name,value).put("timezone",java.util.TimeZone.getDefault().id)
+                mutable.value=mutable.value.copy(alerts=BridgeCodec.alerts(call(current,"/api/alerts",body.toString())))
+            } catch(cancel:CancellationException) {throw cancel} catch(_:Exception) {mutable.value=mutable.value.copy(error="Couldn’t save that alert setting. Check the connection and try again.")}
+        }
+    }
+    /** Pin, mute or rename, for all of the user's devices. */
+    fun setChat(key:String,name:String,value:Any) {
+        val current=connection ?: return
+        viewModelScope.launch {
+            try {call(current,"/api/sessions/$key/prefs",org.json.JSONObject().put(name,value).toString());refresh()}
+            catch(cancel:CancellationException) {throw cancel} catch(_:Exception) {mutable.value=mutable.value.copy(inboxNote="Couldn’t save that. Check the connection and try again.")}
         }
     }
     fun revoke(device:PairedDevice) {

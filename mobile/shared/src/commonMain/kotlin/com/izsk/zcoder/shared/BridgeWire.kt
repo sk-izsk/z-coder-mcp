@@ -24,6 +24,7 @@ class BridgeConnection(val baseUrl: String, val token: String) {
     val preview: String = "", val availability: String = "unknown", val statusDetail: String = "",
     val model: String? = null, val unread: Boolean = false, val latestSequence: Long = 0,
     val updatedAt: Double = 0.0, val projectPath: String = "", val archived: Boolean = false,
+    val pinned:Boolean=false,val muted:Boolean=false,val renamed:Boolean=false,
 ) {
     val providerName: String get() = if (provider == "claude") "Claude" else "Codex"
 }
@@ -49,6 +50,8 @@ class BridgeConnection(val baseUrl: String, val token: String) {
     val request:BridgeRequest get()=BridgeRequest(id,questions,state,canResolve,false,expiresAt,kind,allowText,approval)
 }
 @Serializable data class InboxEvent(val sequence:Long,val kind:String,val createdAt:Double=0.0,val sessionKey:String,val provider:String,val title:String,val project:String="",val preview:String="")
+@Serializable data class AlertSettings(val questions:Boolean=true,val approvals:Boolean=true,val failures:Boolean=true,val finished:Boolean=true,
+    val messages:Boolean=false,val quota:Boolean=true,val quiet:Boolean=false,val quietFrom:String="22:00",val quietTo:String="08:00")
 @Serializable data class BridgePresence(val mode:String="auto",val answering:String="phone")
 @Serializable data class BridgeInbox(val computer:BridgeComputer,val presence:BridgePresence=BridgePresence(),val waiting:List<InboxItem> = emptyList(),val recent:List<InboxEvent> = emptyList())
 @Serializable data class BridgeHistory(
@@ -153,6 +156,12 @@ object BridgeCodec {
     fun attachmentCommand(text:String, commandId:String, attachments:List<String>):String = json.encodeToString(SendCommand(text,commandId,attachments))
     /** `text` is an answer in the user's own words, or why an approval was denied. */
     fun answer(answers: Map<String, List<String>>, text:Map<String,String> = emptyMap()): String = json.encodeToString(AnswerCommand(answers,text.mapValues {it.value.trim()}.filterValues {it.isNotEmpty()}))
+    @Throws(Exception::class) fun alerts(value:String):AlertSettings = json.decodeFromString(value)
+    /** What a lock screen or a push without a connection may say. */
+    fun alertText(kind:String):String = when(kind) {
+        "question"->"A question needs your answer";"approval"->"A request needs your permission";"failed"->"A task stopped with an error"
+        "finished"->"A task finished";"message"->"New message";else->"Usage changed"
+    }
     @Throws(Exception::class) fun inbox(value:String):BridgeInbox = json.decodeFromString(value)
     fun read(sequence: Long): String = json.encodeToString(ReadCommand(sequence))
     fun visibility(hidden: Boolean): String = json.encodeToString(VisibilityCommand(hidden))

@@ -16,7 +16,7 @@ struct ChatListView: View {
             ForEach(chats,id:\.key) {chat in
                 ChatRow(chat:chat).tag(chat.key).listRowBackground(selection==chat.key ? Color.mine:Color.clear)
                     .swipeActions {Button("Hide",role:.destructive) {hiding=chat}}
-                    .contextMenu {Button("Hide",systemImage:"eye.slash") {hiding=chat}}
+                    .contextMenu {Button(chat.muted ? "Unmute alerts":"Mute alerts",systemImage:chat.muted ? "bell":"bell.slash") {Task {await store.setChat(chat.key,"muted",!chat.muted)}};Button("Hide",systemImage:"eye.slash") {hiding=chat}}
             }
             if chats.isEmpty {Text(query.isEmpty ? "No chats yet. If you just connected, history may still be loading.":"Nothing matches “\(query)”.").foregroundStyle(.secondary).listRowBackground(Color.clear).listRowSeparator(.hidden)}
             if store.snapshot?.nextCursor != nil {Button(store.loadingMoreChats ? "Loading…":"Load more chats") {Task {await store.moreChats()}}.disabled(store.loadingMoreChats).listRowBackground(Color.clear)}
@@ -51,7 +51,7 @@ private struct ChatRow: View {
                     Text(shortTime(chat.updatedAt)).font(.caption).foregroundStyle(chat.unread ? Color.iris:.secondary)
                 }
                 Text(chat.preview.isEmpty ? chat.statusDetail:chat.preview).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-                Text(chat.project).font(.caption).foregroundStyle(Color.iris).lineLimit(1)
+                Text(chat.muted ? "\(chat.project), muted":chat.project).font(.caption).foregroundStyle(Color.iris).lineLimit(1)
             }
         }.padding(.vertical,4).accessibilityElement(children:.combine).accessibilityValue(chat.unread ? "Unread":"")
     }

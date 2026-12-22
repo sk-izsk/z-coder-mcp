@@ -28,7 +28,7 @@ from companion.push import PushDelivery
 from companion.provider_tools import codex_binary
 from companion.scope import interaction_blocked
 from companion.health import Health
-from companion import presence
+from companion import alerts, presence
 from companion.thread_cost import ThreadCostCache
 
 MAX_HISTORY = 8 * 1024 * 1024
@@ -190,6 +190,9 @@ class App:
         if any(q.get("canResolve") and q.get("state")=="pending" for q in history["questions"]):history["activity"]="waiting_for_answer"
         return history
 
+    def alert_wanted(self, device, event):
+        return alerts.wanted(self.events.alerts(device),event,self.runtime.catalog.muted() if self.runtime else ())
+
     def inbox(self, device="default"):
         """Everything waiting for the user on this computer, then what ended since they last looked."""
         now=time.time();waiting=[];seen=set()
@@ -200,11 +203,11 @@ class App:
             if self.is_protected(session):return
             seen.add(sid)
             waiting.append({**{k:v for k,v in question.items() if k!="sessionId"},"sessionKey":key,"provider":provider,
-                "title":session["title"],"project":Path(session["workspace"]).name})
+                "title":((catalog.session(provider,sid) if catalog else None) or session)["title"],"project":Path(session["workspace"]).name})
+        catalog=self.runtime.catalog if self.runtime else None
         for question in self.bridge.pending():
             sid=question["sessionId"];provider,sid=sid.split(":",1) if ":" in sid else ("claude",sid)
             add(provider,sid,question)
-        catalog=self.runtime.catalog if self.runtime else None
         for sid,question in catalog.open_questions(now-12*3600) if catalog else []:
             if sid not in seen:add("claude",sid,{**question,"canResolve":False})
         recent=[]
@@ -275,11 +278,11 @@ class App:
                     session = {**session, **(live or {})}
                 active = bool(session.get("canSend"))
                 pending=[] if self.is_protected(session) else self.bridge.pending(key)+(self.bridge.pending(row["id"]) if row["provider"]=="claude" else [])
-                preview=("Needs your answer · "+pending[0]["questions"][0]["text"][:200]) if pending else row["preview"]
+                preview=(("Needs your permission: " if pending[0].get("kind")=="approval" else "Needs your answer: ")+pending[0]["questions"][0]["text"][:200]) if pending else row["preview"]
                 sessions.append({"key": key, "id": row["id"], "provider": row["provider"], "title": row["title"],
                     "project": Path(row["cwd"]).name or "Project unavailable", "projectPath": row["cwd"],
                     "computerId": self.config["computer"]["id"], "preview": preview, "model": row["model"] or None,
-                    "updatedAt": row["updated"], "archived": bool(row["archived"]), "unread": bool(pending) or row["latest_sequence"] > row["read_sequence"],
+                    "updatedAt": row["updated"], "pinned": bool(row["pinned"]), "muted": bool(row["muted"]), "renamed": bool(row["custom_title"]), "archived": bool(row["archived"]), "unread": bool(pending) or row["latest_sequence"] > row["read_sequence"],
                     "latestSequence": row["latest_sequence"], "availability": "available" if active else "read_only",
                     "statusDetail": session.get("statusDetail", "Read-only history"), "sendMode": session.get("sendMode", "unavailable"),
                     "capabilities": {"readMessages": True, "sendMessage": active, "observeQuestions": True,
