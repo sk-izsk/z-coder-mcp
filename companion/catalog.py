@@ -399,7 +399,13 @@ class Catalog:
             activity=json.loads(activity_row[0]) if activity_row else {}
             from companion.events import stamp
             activity_stamp=stamp(activity.get("observedAt"))
-            activity_state=activity.get("state","unknown") if activity_stamp and abs(time.time()-activity_stamp)<120 else "unknown"
+            activity_state="unknown"
+            if activity_stamp:
+                # A long command writes nothing for minutes, so trust a started turn for a while,
+                # and for as long as the transcript keeps growing.
+                try:growing=time.time()-Path(state["path"]).stat().st_mtime<120
+                except (OSError,TypeError):growing=False
+                if abs(time.time()-activity_stamp)<900 or growing:activity_state=activity.get("state","unknown")
             return {"messages": messages, "questions": questions, "activity":activity_state,"partial": partial, "truncated": more,
                     "streamId": f"{provider}:{sid}:{generation[0]}" if generation else None,
                     "nextBefore": messages[0]["sequence"] if more and messages else None}

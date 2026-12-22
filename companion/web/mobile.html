@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Z Coder setup</title><link rel="stylesheet" href="/style.css"><script src="/mobile.js" defer></script></head>
-<body><main class="mobile-setup"><h1>Z Coder setup</h1>
-<p>Keep the companion running on this computer. Connect over a trusted local network or your private VPN.</p>
-<details><summary>Advanced: private connection link</summary><label for="connection">Private connection link</label><input id="connection" type="password" autocomplete="off" spellcheck="false"><button id="copy">Copy connection link</button>
-<button id="open">Open in Z Coder</button></details>
-<p id="computer-status" role="status">Checking computer…</p><section aria-labelledby="pair-title"><h2 id="pair-title">Pair a device</h2><button id="generate-code">Generate QR &amp; connection code</button><div id="pair-qr"></div><p id="pair-code"></p><p id="pair-address"></p><p id="pair-expiry"></p><p>Scan the QR, or enter this address and six-character code in the app. Codes expire after five minutes and one successful use. Existing paired devices stay connected.</p></section>
-<p>Install the app, then scan this pairing QR or choose Use connection code and enter the address and code. On iPad, import the unsigned IPA into LiveContainer. Allow local-network access when asked.</p>
-<button id="android">Download Android APK</button><button id="ipad">Download iPad IPA</button>
-<p id="status" role="status"></p><p>History, replies, file references, eligible questions and usage are available. Remote push requires configured credentials; LiveContainer cannot receive remote push. Internet access uses your private VPN.</p></main></body></html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pair a device with Z Coder</title><link rel="stylesheet" href="/style.css"><script src="/mobile.js" defer></script></head>
+<body><main class="mobile-setup"><h1>Pair a device</h1>
+<p id="computer-status" role="status">Checking this computer…</p>
+<section aria-label="Pairing code"><div id="pair-qr"></div><div class="pair-text"><p>In the app, choose Connect a Mac and scan this code. Or type in the address and code.</p>
+<p id="pair-address"></p><p id="pair-code"></p><p id="pair-expiry"></p><button id="generate-code">New code</button></div></section>
+<h2>Get the app</h2><div class="row"><button id="android">Android APK</button><button id="ipad">iPad IPA for LiveContainer</button></div>
+<p id="status" role="status"></p>
+<details><summary>Connect with a private link instead</summary><label for="connection">Private connection link</label><input id="connection" type="password" autocomplete="off" spellcheck="false"><div class="row"><button id="copy">Copy link</button><button id="open">Open in Z Coder</button></div></details>
+<p>A code works once and expires after five minutes. Devices you paired earlier stay connected.</p></main></body></html>

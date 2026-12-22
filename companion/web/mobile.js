@@ -5,7 +5,7 @@ history.replaceState(null, "", location.pathname);
 const input = document.querySelector("#connection");
 input.value = token ? `${location.origin}/#key=${token}` : "";
 const status = document.querySelector("#status");
-if (!token) status.textContent = "Open the private mobile setup link from your Mac to download and connect.";
+if (!token) status.textContent = "Open this page from the Mac with: make pair";
 document.querySelector("#open").onclick = () => { if (token) location.href = `zcoder://connect?link=${encodeURIComponent(input.value)}`; };
 document.querySelector("#copy").onclick = async () => {
   if (!token) return;
@@ -37,16 +37,16 @@ document.getElementById('generate-code').addEventListener('click',async()=>{
     const target=document.getElementById('pair-qr');target.replaceChildren();
     if(invite.qrSvg) {const blob=new Blob([invite.qrSvg],{type:'image/svg+xml'});const url=URL.createObjectURL(blob);const image=new Image();image.alt='Single-use pairing QR';image.width=260;image.height=260;image.onload=()=>URL.revokeObjectURL(url);image.src=url;target.append(image);}
     document.getElementById('pair-code').textContent=invite.code;
-    document.getElementById('pair-address').textContent='Computer address: '+invite.address;
+    document.getElementById('pair-address').textContent='Address: '+invite.address;
     clearInterval(expiryTimer);
-    const update=()=>{const left=Math.ceil(invite.expiresAt-Date.now()/1000);document.getElementById('pair-expiry').textContent=left>0?'Pairing code expires in '+Math.floor(left/60)+':'+String(left%60).padStart(2,'0'):'Pairing code expired. Generate a new one. Your computer may still be online.';if(left<=0){target.style.opacity='.2';clearInterval(expiryTimer);}else target.style.opacity='1';};update();expiryTimer=setInterval(update,1000);
+    const update=()=>{const left=Math.ceil(invite.expiresAt-Date.now()/1000);document.getElementById('pair-expiry').textContent=left>0?'Expires in '+Math.floor(left/60)+':'+String(left%60).padStart(2,'0'):'This code expired. Choose New code.';if(left<=0){target.style.opacity='.2';clearInterval(expiryTimer);}else target.style.opacity='1';};update();expiryTimer=setInterval(update,1000);
   } catch(error) {status.textContent=error.message;}
 });
 
 async function computerHealth(){
   const label=document.getElementById('computer-status');
-  try {const response=await fetch('/api/health',{headers:{Authorization:'Bearer '+token}});label.textContent=response.ok?'● Computer online':response.status===401?'Device trust required · reopen the private setup link':'Computer unavailable';}
-  catch {label.textContent='Computer offline · reconnect the companion. This is separate from code expiry.';}
+  try {const response=await fetch('/api/health',{headers:{Authorization:'Bearer '+token}});label.textContent=response.ok?'This computer is online.':response.status===401?'Open this page again with: make pair':'The companion is not responding.';}
+  catch {label.textContent='The companion is not running on this computer.';}
 }
 computerHealth();setInterval(computerHealth,15000);
 if(token) document.getElementById('generate-code').click();

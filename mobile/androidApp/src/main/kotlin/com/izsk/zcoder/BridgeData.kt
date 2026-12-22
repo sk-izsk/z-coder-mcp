@@ -59,12 +59,12 @@ private object PageCache {
     }
 }
 
-internal suspend fun request(connection: BridgeConnection, path: String, body: String? = null, deviceId: String = "default"): String = withContext(Dispatchers.IO) {
+internal suspend fun request(connection: BridgeConnection, path: String, body: String? = null, deviceId: String = "default", connectMillis: Int = 8000): String = withContext(Dispatchers.IO) {
     val cacheKey=connection.baseUrl+path+deviceId+java.security.MessageDigest.getInstance("SHA-256").digest(connection.token.toByteArray()).joinToString("") {"%02x".format(it)}
     val cached=if(body==null) PageCache.get(cacheKey) else null
     val http = URL(connection.baseUrl + path).openConnection() as HttpURLConnection
     try {
-        http.connectTimeout = 8000; http.readTimeout = if (body == null) 10000 else 45000
+        http.connectTimeout = connectMillis; http.readTimeout = if (body == null) 10000 else 45000
         http.instanceFollowRedirects = false
         http.setRequestProperty("Authorization", "Bearer ${connection.token}")
         http.setRequestProperty("Accept", "application/json")
@@ -92,6 +92,30 @@ internal suspend fun request(connection: BridgeConnection, path: String, body: S
     } finally { http.disconnect() }
 }
 
+/** A Mac changes address with its network. Ask each one it has reported; its identity must match. */
+internal suspend fun relocate(id:String,link:String,addresses:List<String>,deviceId:String):String? {
+    for(address in addresses) {
+        val candidate=runCatching {BridgeCodec.moved(link,address)}.getOrNull() ?: continue
+        if(candidate==link) continue
+        val found=try {BridgeCodec.health(request(BridgeCodec.connection(candidate),"/api/health",deviceId=deviceId,connectMillis=2500))}
+            catch(cancel:CancellationException) {throw cancel} catch(_:Exception) {null}
+        if(found?.computer?.id==id) return candidate
+    }
+    return null
+}
+
+internal data class SavedComputer(val id:String,val name:String,val link:String,val addresses:List<String>) {
+    fun json()=org.json.JSONObject().put("id",id).put("name",name).put("link",link).put("addresses",org.json.JSONArray(addresses))
+    companion object {
+        fun all(vault:ConnectionVault):List<SavedComputer> {
+            val rows=org.json.JSONArray(vault.get("computers") ?: "[]")
+            return (0 until rows.length()).map {rows.getJSONObject(it)}.map {row->
+                val known=row.optJSONArray("addresses");SavedComputer(row.getString("id"),row.getString("name"),row.getString("link"),(0 until (known?.length() ?: 0)).map(known!!::getString))
+            }
+        }
+    }
+}
+
 data class DraftFile(val id:String,val name:String,val path:String,val size:Long,val status:String="uploading",val progress:Float=0f)
 
 data class ComputerProfile(val id: String, val name: String, val status: String = "reconnecting")
@@ -110,6 +134,7 @@ data class BridgeUiState(
     val activeSession: BridgeSession? = null, val details: ChatTelemetry? = null,
     val usage: UsageSnapshot? = null, val loadingMoreChats: Boolean = false,
     val viewingEarlier: Boolean = false, val hasNewer: Boolean = false,
+    val health: BridgeHealth? = null, val devices: List<PairedDevice> = emptyList(),
 )
 
 class BridgeViewModel(application: Application) : AndroidViewModel(application) {
@@ -118,7 +143,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private val deviceId = prefs.getString("device", null) ?: UUID.randomUUID().toString().also { prefs.edit().putString("device", it).apply() }
     private val mutable = MutableStateFlow(BridgeUiState(hidden = prefs.getStringSet("hidden", emptySet())!!.toSet(), uncertainKeys = prefs.getStringSet("uncertain", emptySet())!!.toSet()))
     val state = mutable.asStateFlow()
-    private val saved = linkedMapOf<String, Pair<String,String>>()
+    private val saved = linkedMapOf<String, SavedComputer>()
     private var pendingRemember = false
     private var pendingLink = ""
     private var connection: BridgeConnection? = null
@@ -153,20 +178,16 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             mutable.value=mutable.value.copy(files=restored)
         }
         runCatching {val savedDrafts=org.json.JSONObject(vault.get("drafts") ?: "{}");mutable.value=mutable.value.copy(drafts=savedDrafts.keys().asSequence().associateWith {savedDrafts.getString(it)})}
-        runCatching {
-            val rows=org.json.JSONArray(vault.get("computers") ?: "[]")
-            for(i in 0 until rows.length()) {val row=rows.getJSONObject(i);saved[row.getString("id")]=row.getString("name") to row.getString("link")}
-        }
-        mutable.value=mutable.value.copy(computers=saved.map {ComputerProfile(it.key,it.value.first)})
-        val initial=saved[prefs.getString("selectedComputer",null)]?.second ?: saved.values.firstOrNull()?.second ?: vault.get("connection")
+        runCatching {SavedComputer.all(vault).forEach {saved[it.id]=it}}
+        mutable.value=mutable.value.copy(computers=saved.values.map {ComputerProfile(it.id,it.name)})
+        val initial=(saved[prefs.getString("selectedComputer",null)] ?: saved.values.firstOrNull())?.link ?: vault.get("connection")
         initial?.let {connect(it,true)}
         BridgeNotifications.schedule(application)
     }
     private fun saveProfiles() {
-        val rows=org.json.JSONArray();saved.forEach {(id,value)->rows.put(org.json.JSONObject().put("id",id).put("name",value.first).put("link",value.second))}
-        vault.put("computers",rows.toString());vault.put("connection",null)
+        vault.put("computers",org.json.JSONArray(saved.values.map {it.json()}).toString());vault.put("connection",null)
     }
-    fun switchComputer(id: String) {saved[id]?.let {connect(it.second,true)}}
+    fun switchComputer(id: String) {saved[id]?.let {connect(it.link,true)}}
     private fun profileStatus(id:String,status:String) {
         BridgeNotifications.presence(getApplication(),id,mutable.value.computers.find {it.id==id}?.name ?: "Computer",status=="online",status=="pair_again")
         mutable.value=mutable.value.copy(computers=mutable.value.computers.map {if(it.id==id) it.copy(status=status) else it})
@@ -175,7 +196,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         val attempt=epoch
         for((id,value) in saved.toMap()) {
             if(id==mutable.value.selectedComputer) continue
-            val status=try {request(BridgeCodec.connection(value.second),"/api/health",deviceId=deviceId);"online"}
+            val status=try {request(BridgeCodec.connection(value.link),"/api/health",deviceId=deviceId);"online"}
                 catch(cancel:CancellationException) {throw cancel} catch(e:Exception) {if(e is BridgeHttpError && e.status==401) "pair_again" else "offline"}
             if(attempt==epoch) profileStatus(id,status)
         }
@@ -187,7 +208,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         if (foreground && connection != null) poll = viewModelScope.launch {
             var tick = 0
             while (isActive) {
-                if (tick++ % 6 == 0 || !mutable.value.online) { refresh(); refreshUsage();if(heartbeats?.isActive!=true) heartbeats=viewModelScope.launch {checkComputers()} }
+                if (tick++ % 6 == 0 || !mutable.value.online) { refresh(); refreshHealth(); refreshUsage();if(heartbeats?.isActive!=true) heartbeats=viewModelScope.launch {checkComputers()} }
                 refreshHistory()
                 connection?.let {runCatching {BridgeNotifications.poll(getApplication(),it,mutable.value.selectedComputer.orEmpty(),deviceId)}}
                 delay(if (mutable.value.online) 3000 else 6000)
@@ -213,7 +234,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         poll?.cancel(); epoch++; activeEpoch++; connection = next
         mutable.value = mutable.value.copy(connecting = true, online = false, error = null, keyRejected = false,
             snapshot = null, activeKey = null, history = null, messages = emptyList(), sending = false,
-            activeSession = null, details = null, usage = null, selectedComputer=saved.entries.find {it.value.second==link.trim()}?.key)
+            activeSession = null, details = null, usage = null, selectedComputer=saved.values.find {it.link==link.trim()}?.id, health = null, devices = emptyList())
         val attempt = epoch
         viewModelScope.launch {
             if (refresh() && attempt == epoch) {
@@ -228,7 +249,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     fun disconnect() {
         poll?.cancel(); epoch++; activeEpoch++; connection = null
         saved.remove(mutable.value.selectedComputer);runCatching {saveProfiles()}
-        mutable.value = BridgeUiState(computers=saved.map {ComputerProfile(it.key,it.value.first)},hidden = mutable.value.hidden, uncertainKeys = mutable.value.uncertainKeys,drafts=mutable.value.drafts,files=mutable.value.files)
+        mutable.value = BridgeUiState(computers=saved.values.map {ComputerProfile(it.id,it.name)},hidden = mutable.value.hidden, uncertainKeys = mutable.value.uncertainKeys,drafts=mutable.value.drafts,files=mutable.value.files)
         saved.keys.firstOrNull()?.let {switchComputer(it)}
     }
     fun retry() { viewModelScope.launch { refresh(); refreshHistory() } }
@@ -271,6 +292,29 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             call(current,"/api/push/register",org.json.JSONObject().put("platform","android").put("token",token).toString())
             mutable.value=mutable.value.copy(pushStatus="Firebase push registered for this computer.")
         } catch(cancel:CancellationException) {throw cancel} catch(_:Exception) { }
+    }
+    /** Also remembers every address this Mac currently has, for when the present one stops working. */
+    private suspend fun refreshHealth(details:Boolean=false) {
+        val current=connection ?: return;val attempt=epoch
+        val next=try {BridgeCodec.health(call(current,"/api/health"+if(details) "?details=1" else ""))} catch(cancel:CancellationException) {throw cancel} catch(_:Exception) {return}
+        if(attempt!=epoch) return
+        saved[next.computer.id]?.let {old->if(next.addresses.isNotEmpty() && old.addresses!=next.addresses) {saved[old.id]=old.copy(addresses=next.addresses);runCatching {saveProfiles()}}}
+        val old=mutable.value.health
+        mutable.value=mutable.value.copy(health=if(details || old==null) next else next.copy(providers=old.providers,hooks=old.hooks))
+    }
+    fun loadComputer() {
+        val current=connection ?: return;val attempt=epoch
+        viewModelScope.launch {
+            refreshHealth(true)
+            runCatching {BridgeCodec.devices(call(current,"/api/pairing/devices"))}.onSuccess {if(attempt==epoch) mutable.value=mutable.value.copy(devices=it)}
+        }
+    }
+    fun revoke(device:PairedDevice) {
+        val current=connection ?: return
+        viewModelScope.launch {
+            try {call(current,"/api/pairing/revoke",org.json.JSONObject().put("deviceId",device.id).toString());loadComputer()}
+            catch(cancel:CancellationException) {throw cancel} catch(_:Exception) {mutable.value=mutable.value.copy(error="Could not remove ${device.name}. Check the connection and try again.")}
+        }
     }
     suspend fun refreshUsage() {
         val current = connection ?: return; val attempt = epoch
@@ -317,7 +361,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             if (attempt != epoch || filter != searchEpoch) return false
             BridgeNotifications.presence(getApplication(),snapshot.computer.id,snapshot.computer.name,true)
             if(pendingRemember) {
-                saved[snapshot.computer.id]=snapshot.computer.name to pendingLink
+                saved[snapshot.computer.id]=SavedComputer(snapshot.computer.id,snapshot.computer.name,pendingLink,saved[snapshot.computer.id]?.addresses.orEmpty())
                 prefs.edit().putString("selectedComputer",snapshot.computer.id).apply()
             }
             val profiles=mutable.value.computers.filterNot {it.id==snapshot.computer.id}+ComputerProfile(snapshot.computer.id,snapshot.computer.name,"online")
@@ -326,10 +370,17 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             true
         } catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) {
+            if(error !is BridgeHttpError && attempt==epoch) mutable.value.selectedComputer?.let(saved::get)?.let {old->
+                val link=relocate(old.id,old.link,old.addresses,deviceId)
+                if(link!=null && attempt==epoch) {
+                    connection=BridgeCodec.connection(link);pendingLink=link;saved[old.id]=old.copy(link=link);runCatching {saveProfiles()}
+                    return refresh()
+                }
+            }
             if(attempt==epoch) mutable.value.selectedComputer?.let {profileStatus(it,if(error is BridgeHttpError && error.status==401) "pair_again" else "offline")}
             if (attempt == epoch) mutable.value = mutable.value.copy(online = false, connecting = false,
                 keyRejected = error is BridgeHttpError && error.status == 401,
-                error = if (error is BridgeHttpError) error.message else "Mac unreachable. Keep the bridge running and use the same Wi-Fi.")
+                error = if (error is BridgeHttpError) error.message else "Can’t reach this Mac. Check that it is awake and on the same Wi-Fi, or that Tailscale is on.")
             false
         }
     }

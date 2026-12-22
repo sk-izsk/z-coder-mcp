@@ -9,6 +9,7 @@ if __package__ in (None,''):sys.path.insert(0,str(Path(__file__).resolve().paren
 from companion.catalog import Catalog
 from companion.paths import state_directory
 from companion.scope import interaction_blocked
+from companion.liveness import alive
 from companion.question_bridge import QuestionBridge,save
 
 
@@ -24,7 +25,7 @@ def allowed(payload,directory):
     return bool(row and Path(row['cwd']).resolve()==path)
 
 
-def permission(payload,directory,timeout=540):
+def permission(payload,directory,timeout=540,released=lambda:False):
     if payload.get('hook_event_name')!='PermissionRequest' or not allowed(payload,directory):return {}
     tool=payload.get('tool_name');original=payload.get('tool_input')
     if not isinstance(tool,str) or not isinstance(original,dict):return {}
@@ -35,16 +36,12 @@ def permission(payload,directory,timeout=540):
            'originalToolName':tool,'originalToolInput':original}
     bridge=QuestionBridge(directory);request=bridge.create(payload['session_id'],input,payload.get('tool_use_id'),timeout=timeout,kind='approval')
     try:
-        while time.time()<request['expiresAt']:
-            response=bridge.response(request)
-            if response:
-                selection=response['hookSpecificOutput']['updatedInput']['answers'][question]
-                bridge.finish(request,'answer_submitted')
-                decision={'behavior':'allow'} if selection=='Allow once' else {'behavior':'deny','message':'The user denied this request in Z Coder.'}
-                # No input rewrite and no persistent permission-rule update.
-                return {'hookSpecificOutput':{'hookEventName':'PermissionRequest','decision':decision}}
-            time.sleep(.25)
-        bridge.finish(request,'expired');return {}
+        response=bridge.wait(request,released)
+        if not response:return {}
+        selection=response['hookSpecificOutput']['updatedInput']['answers'][question]
+        decision={'behavior':'allow'} if selection=='Allow once' else {'behavior':'deny','message':'The user denied this request in Z Coder.'}
+        # No input rewrite and no persistent permission-rule update.
+        return {'hookSpecificOutput':{'hookEventName':'PermissionRequest','decision':decision}}
     except BaseException:bridge.finish(request,'cancelled');raise
 
 
@@ -58,7 +55,7 @@ def activity(payload,directory):
     save(root/(sid+'.json'),{'state':'idle' if event in ('Stop','StopFailure','SessionEnd') else 'working','updatedAt':time.time()})
     return {}
 
-def question(payload, directory):
+def question(payload, directory, released=lambda:False):
     if payload.get("hook_event_name") != "PreToolUse" or payload.get("tool_name") != "AskUserQuestion":
         return {}
     # Local diagnostics contain routing metadata only, never prompts or secrets.
@@ -72,22 +69,17 @@ def question(payload, directory):
         selected={"id":payload["session_id"]}
     bridge = QuestionBridge(directory)
     request = bridge.create(selected["id"], payload["tool_input"], payload.get("tool_use_id"))
-    while time.time() < request["expiresAt"]:
-        response = bridge.response(request)
-        if response:
-            bridge.finish(request, "answer_submitted")
-            return response
-        time.sleep(0.25)
-    bridge.finish(request, "expired")
-    return {}  # Fall back to the desktop question; never invent an answer.
+    return bridge.wait(request,released) or {}  # Fall back to the desktop question; never invent an answer.
 
 
 if __name__=='__main__':
     try:
         payload=json.loads(sys.stdin.buffer.read(65537));directory=state_directory()
         event=payload.get('hook_event_name')
-        if event=='PermissionRequest':result=permission(payload,directory)
-        elif '--question' in sys.argv:result=question(payload,directory)
+        waits=event=='PermissionRequest' or '--question' in sys.argv
+        if waits and not alive(directory):result={}  # Nobody can answer; leave it to the desktop now.
+        elif event=='PermissionRequest':result=permission(payload,directory,released=lambda:not alive(directory))
+        elif '--question' in sys.argv:result=question(payload,directory,released=lambda:not alive(directory))
         else:result=activity(payload,directory)
     except Exception:result={}
     print(json.dumps(result))

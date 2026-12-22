@@ -34,3 +34,7 @@ The Python suite, shared contracts, builds and latest native UI evidence are rec
 - Release-grade TLS enrollment/public relay, broad provider/version compatibility, multiple physical computers, signed-store distribution and the full physical battery/accessibility matrix remain production work. Legacy local prototype owner links do not have per-device expiry/revocation semantics.
 
 This is ready for a broader device test of the local implementation. It is not a claim that every original production milestone or provider limitation has been solved.
+
+## User feedback
+
+- December 12, 2026: the pairing page button touched the QR card. Fixed in 0.4.0: the code, address and button now sit beside the QR with their own spacing.

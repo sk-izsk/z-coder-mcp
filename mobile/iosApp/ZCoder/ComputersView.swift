@@ -7,7 +7,6 @@ struct ComputersView: View {
     let store:BridgeStore
     let connect:()->Void
     let openChats:()->Void
-    @State private var removing:ComputerProfile?
     var body:some View {
         List {
             ForEach(store.computers.sorted {$0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending}) {computer in
@@ -22,7 +21,7 @@ struct ComputersView: View {
                         }.padding(.vertical,6)
                     }
                     if computer.status=="pair_again" {Button("Pair again",action:connect)}
-                    if store.selectedComputer==computer.id {Button("Remove this computer",role:.destructive) {removing=computer}}
+                    if store.selectedComputer==computer.id {NavigationLink("Health and devices") {ComputerSettingsView(store:store,computer:computer)}}
                 }.listRowBackground(Color.panel)
             }
             Section {
@@ -30,12 +29,55 @@ struct ComputersView: View {
                 Button("Allow notifications",systemImage:"bell") {Task {await store.allowNotifications()}}
             } footer: {Text(store.pushStatus)}.listRowBackground(Color.panel)
         }.scrollContentBackground(.hidden).background(PageBackground()).navigationTitle("Computers")
-        .confirmationDialog("Remove \(removing?.name ?? "")?",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing=nil}}),titleVisibility:.visible) {
-            Button("Remove",role:.destructive) {store.disconnect();removing=nil}
-        } message: {Text("This device forgets its key. Nothing on the Mac is deleted.")}
     }
     private func status(_ computer:ComputerProfile) -> String {
         switch computer.status {case "online":"Online";case "pair_again":"Needs pairing again";case "offline":"Offline";default:"Checking…"}
+    }
+}
+
+struct ComputerSettingsView: View {
+    let store:BridgeStore
+    let computer:ComputerProfile
+    @State private var removing=false
+    @State private var revoking:PairedDevice?
+    @Environment(\.dismiss) private var dismiss
+    var body:some View {
+        List {
+            Section("Health") {
+                LabeledContent("Companion",value:store.online ? "Running"+(store.health.map {", version "+$0.version} ?? ""):"Not reachable")
+                if let scan=store.health?.lastScan {LabeledContent("Last looked for new messages",value:shortTime(scan.doubleValue))}
+                if let issues=store.health?.issues,issues>0 {LabeledContent("Unreadable chats",value:"\(issues)")}
+                ForEach((store.health?.providers ?? [:]).sorted {$0.key<$1.key},id:\.key) {name,provider in
+                    VStack(alignment:.leading,spacing:3) {
+                        LabeledContent(name=="claude" ? "Claude":"Codex",value:provider.version ?? "Unknown version")
+                        Text(provider.detail).font(.footnote).foregroundStyle(provider.ok ? Color.secondary:.needsYou)
+                    }
+                }
+            }.listRowBackground(Color.panel)
+            if let hooks=store.health?.hooks,!hooks.projects.isEmpty || !hooks.missing.isEmpty {
+                Section {
+                    if !hooks.projects.isEmpty {LabeledContent("Set up",value:hooks.projects.joined(separator:", "))}
+                    if !hooks.missing.isEmpty {LabeledContent("Not set up",value:hooks.missing.joined(separator:", "))}
+                } header: {Text("Answering from this device")} footer: {if !hooks.missing.isEmpty {Text("Add a project with “make hooks project=<folder>” on the Mac.")}}.listRowBackground(Color.panel)
+            }
+            Section("Paired devices") {
+                ForEach(store.devices,id:\.id) {device in
+                    HStack {
+                        VStack(alignment:.leading) {Text(device.name);Text(device.current ? "This device":"Paired \(shortTime(device.createdAt))").font(.footnote).foregroundStyle(.secondary)}
+                        Spacer()
+                        if !device.current {Button("Revoke",role:.destructive) {revoking=device}.buttonStyle(.borderless)}
+                    }
+                }
+            }.listRowBackground(Color.panel)
+            Section {Button("Remove \(computer.name) from this device",role:.destructive) {removing=true}} footer: {if let error=store.error {Text(error)}}.listRowBackground(Color.panel)
+        }.scrollContentBackground(.hidden).background(PageBackground()).navigationTitle(computer.name).navigationBarTitleDisplayMode(.inline)
+        .task(id:store.online) {if store.online {await store.loadComputer()}}
+        .confirmationDialog("Revoke \(revoking?.name ?? "")?",isPresented:Binding(get:{revoking != nil},set:{if !$0 {revoking=nil}}),titleVisibility:.visible) {
+            Button("Revoke",role:.destructive) {if let revoking {Task {await store.revoke(revoking)}};revoking=nil}
+        } message: {Text("It loses access right away and has to be paired again.")}
+        .confirmationDialog("Remove \(computer.name)?",isPresented:$removing,titleVisibility:.visible) {
+            Button("Remove",role:.destructive) {store.disconnect();dismiss()}
+        } message: {Text("This device forgets its key. Nothing on the Mac is deleted.")}
     }
 }
 

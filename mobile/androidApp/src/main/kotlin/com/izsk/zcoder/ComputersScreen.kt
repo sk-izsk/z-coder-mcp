@@ -65,8 +65,7 @@ import com.google.mlkit.vision.barcode.common.Barcode
     Button(if(state.keyRejected) pair else retry) {Text(if(state.keyRejected) "Pair again" else "Try again")}
 }
 
-@Composable internal fun Computers(state:BridgeUiState,model:BridgeViewModel,connect:()->Unit,openChats:()->Unit) {
-    var removing by remember {mutableStateOf<ComputerProfile?>(null)}
+@Composable internal fun Computers(state:BridgeUiState,model:BridgeViewModel,connect:()->Unit,openSettings:()->Unit,openChats:()->Unit) {
     LazyColumn(contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         if(state.computers.isEmpty()) item {Quiet("No computers yet.");Button(connect,Modifier.padding(top=12.dp)) {Text("Connect a Mac")}}
         items(state.computers.sortedBy {it.name.lowercase()},key={it.id}) {computer->Panel {
@@ -82,11 +81,50 @@ import com.google.mlkit.vision.barcode.common.Barcode
                 if(computer.status=="pair_again") Button(connect) {Text("Pair again")}
                 else FilledTonalButton({if(state.selectedComputer!=computer.id) model.switchComputer(computer.id);openChats()},enabled=computer.status=="online") {Text("Open chats")}
                 if(computer.status=="offline") TextButton({model.switchComputer(computer.id)}) {Text("Try again")}
-                if(state.selectedComputer==computer.id) TextButton({removing=computer}) {Text("Remove")}
+                TextButton({if(state.selectedComputer!=computer.id) model.switchComputer(computer.id);openSettings()}) {Text("Settings")}
             }
         }}
         item {Quiet(state.pushStatus)}
     }
+}
+
+@Composable internal fun SectionTitle(text:String) = Text(text,Modifier.padding(top=12.dp),style=MaterialTheme.typography.titleMedium)
+
+@Composable internal fun Fact(name:String,value:String) = Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
+    Text(name,Modifier.weight(1f),color=MaterialTheme.colorScheme.onSurfaceVariant);Text(value,Modifier.weight(1.4f))
+}
+
+@Composable internal fun ComputerSettings(state:BridgeUiState,model:BridgeViewModel,close:()->Unit) {
+    val computer=state.computers.find {it.id==state.selectedComputer} ?: return
+    val health=state.health
+    var removing by remember {mutableStateOf<ComputerProfile?>(null)}
+    var revoking by remember {mutableStateOf<PairedDevice?>(null)}
+    LaunchedEffect(state.online,computer.id) {if(state.online) model.loadComputer()}
+    LazyColumn(contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        item {SectionTitle("Health")}
+        item {Panel {
+            Fact("Companion",if(state.online) "Running${health?.version?.let {", version $it"}.orEmpty()}" else "Not reachable")
+            health?.lastScan?.let {Fact("Last looked for new messages",shortTime(it))}
+            if((health?.issues ?: 0)>0) Fact("Unreadable chats","${health!!.issues}")
+            health?.providers?.forEach {(name,provider)->Fact(if(name=="claude") "Claude" else "Codex",listOfNotNull(provider.version,provider.detail).joinToString(". "))}
+        }}
+        health?.hooks?.takeIf {it.projects.isNotEmpty() || it.missing.isNotEmpty()}?.let {hooks->item {Panel {
+            Text("Answering from this phone",style=MaterialTheme.typography.titleSmall)
+            Quiet(if(hooks.projects.isEmpty()) "Not set up for any Claude project yet." else "Set up for "+hooks.projects.joinToString())
+            if(hooks.missing.isNotEmpty()) Quiet("Not set up for "+hooks.missing.joinToString()+". Add a project with “make hooks project=<folder>” on the Mac.")
+        }}}
+        item {SectionTitle("Paired devices")}
+        items(state.devices,key={it.id}) {device->Panel {
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {Text(device.name);Quiet(if(device.current) "This device" else "Paired ${shortTime(device.createdAt)}")}
+                if(!device.current) TextButton({revoking=device}) {Text("Revoke")}
+            }
+        }}
+        state.error?.let {message->item {Text(message,color=MaterialTheme.colorScheme.error)}}
+        item {TextButton({removing=computer}) {Text("Remove ${computer.name} from this phone",color=MaterialTheme.colorScheme.error)}}
+    }
+    revoking?.let {device->AlertDialog({revoking=null},title={Text("Revoke ${device.name}?")},text={Text("It loses access right away and has to be paired again.")},
+        confirmButton={TextButton({model.revoke(device);revoking=null}) {Text("Revoke")}},dismissButton={TextButton({revoking=null}) {Text("Cancel")}})}
     removing?.let {computer->AlertDialog({removing=null},title={Text("Remove ${computer.name}?")},text={Text("This phone forgets its key. Nothing on the Mac is deleted.")},
-        confirmButton={TextButton({model.disconnect();removing=null}) {Text("Remove")}},dismissButton={TextButton({removing=null}) {Text("Cancel")}})}
+        confirmButton={TextButton({model.disconnect();removing=null;close()}) {Text("Remove")}},dismissButton={TextButton({removing=null}) {Text("Cancel")}})}
 }

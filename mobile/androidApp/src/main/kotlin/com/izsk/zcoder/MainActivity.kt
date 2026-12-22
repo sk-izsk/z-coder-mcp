@@ -51,6 +51,7 @@ internal enum class Tab(val label:String,val icon:Int) {Chats("Chats",R.drawable
     var tab by rememberSaveable {mutableStateOf(Tab.Chats)}
     var details by rememberSaveable {mutableStateOf(false)}
     var setup by rememberSaveable {mutableStateOf(false)}
+    var settings by rememberSaveable {mutableStateOf(false)}
     LaunchedEffect(incomingLink) {incomingLink?.let {model.connect(it,true);consumeLink()}}
     LaunchedEffect(incomingChat) {incomingChat?.let {if(state.selectedComputer!=it.first) model.switchComputer(it.first)}}
     LaunchedEffect(state.online,state.selectedComputer,incomingChat) {incomingChat?.let {
@@ -69,7 +70,7 @@ internal enum class Tab(val label:String,val icon:Int) {Chats("Chats",R.drawable
     val open=chat!=null && tab==Tab.Chats
     LaunchedEffect(state.activeKey) {details=false}
     BackHandler(open) {if(details) details=false else model.select(null)}
-    BackHandler(!open && tab!=Tab.Chats) {tab=Tab.Chats}
+    BackHandler(!open && tab!=Tab.Chats) {if(settings && tab==Tab.Computers) settings=false else tab=Tab.Chats}
 
     BoxWithConstraints {
         val wide=maxWidth>=840.dp
@@ -77,7 +78,7 @@ internal enum class Tab(val label:String,val icon:Int) {Chats("Chats",R.drawable
         Row {
             if(wide) NavigationRail(containerColor=MaterialTheme.colorScheme.background) {
                 Spacer(Modifier.weight(1f))
-                Tab.entries.forEach {item->NavigationRailItem(tab==item,{tab=item},{tabs(item)},label={Text(item.label)})}
+                Tab.entries.forEach {item->NavigationRailItem(tab==item,{tab=item;settings=false},{tabs(item)},label={Text(item.label)})}
                 Spacer(Modifier.weight(1f))
             }
             Scaffold(Modifier.weight(1f),
@@ -86,16 +87,17 @@ internal enum class Tab(val label:String,val icon:Int) {Chats("Chats",R.drawable
                         if(open) Column {
                             Text(if(details) "Chat details" else chat.title,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)
                             Text("${chat.providerName} in ${chat.project}",maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else Text(tab.label,style=MaterialTheme.typography.headlineSmall)
+                        } else Text(if(tab==Tab.Computers && settings) state.computers.find {it.id==state.selectedComputer}?.name ?: tab.label else tab.label,style=MaterialTheme.typography.headlineSmall)
                     },
-                    navigationIcon={if(open && (!wide || details)) GlyphButton(R.drawable.ic_back,"Back") {if(details) details=false else model.select(null)}},
+                    navigationIcon={if(open && (!wide || details)) GlyphButton(R.drawable.ic_back,"Back") {if(details) details=false else model.select(null)}
+                        else if(tab==Tab.Computers && settings) GlyphButton(R.drawable.ic_back,"Back") {settings=false}},
                     actions={
                         if(open && !details) GlyphButton(R.drawable.ic_info,"Chat details") {details=true;model.loadDetails()}
                         if(tab==Tab.Computers) GlyphButton(R.drawable.ic_add,"Add a computer") {setup=true}
                     },
                     colors=TopAppBarDefaults.topAppBarColors(containerColor=MaterialTheme.colorScheme.background))},
                 bottomBar={if(!wide && !open) NavigationBar(containerColor=MaterialTheme.colorScheme.surfaceContainer) {
-                    Tab.entries.forEach {item->NavigationBarItem(tab==item,{tab=item},{tabs(item)},label={Text(item.label)})}
+                    Tab.entries.forEach {item->NavigationBarItem(tab==item,{tab=item;settings=false},{tabs(item)},label={Text(item.label)})}
                 }}
             ) {insets->Column(Modifier.padding(insets).consumeWindowInsets(insets).fillMaxSize()) {
                 if(state.connecting) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -114,7 +116,7 @@ internal enum class Tab(val label:String,val icon:Int) {Chats("Chats",R.drawable
                         else->Conversation(state,chat,model)
                     }
                     Tab.Usage->AccountUsage(state,model)
-                    Tab.Computers->Computers(state,model,{setup=true}) {tab=Tab.Chats}
+                    Tab.Computers->if(settings) ComputerSettings(state,model) {settings=false} else Computers(state,model,{setup=true},{settings=true}) {tab=Tab.Chats}
                 }
             }}
         }

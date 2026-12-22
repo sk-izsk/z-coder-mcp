@@ -32,12 +32,15 @@ class PushDelivery:
             if device not in live or next_attempt>time.time():continue
             page=events.page(cursor,20)
             if not page['events']:continue
-            event=page['events'][-1]
-            data={'computer':self.computer,'session':event.get('sessionKey',''),'sequence':str(event['sequence']),'kind':event['kind']}
+            # Several new messages in one chat are one alert; a question is never folded into another event.
+            newest={(e.get('sessionKey'),e['kind']):e['sequence'] for e in page['events'] if e['kind']=='message'}
             try:
-                if platform=='android':self.fcm(token,data)
-                else:self.apns(token,data)
-                with self.db() as db:db.execute('UPDATE devices SET cursor=?,failures=0,next_attempt=0 WHERE id=?',(event['sequence'],device));db.commit()
+                for event in page['events']:
+                    if newest.get((event.get('sessionKey'),event['kind']),event['sequence'])==event['sequence']:
+                        data={'computer':self.computer,'session':event.get('sessionKey',''),'sequence':str(event['sequence']),'kind':event['kind']}
+                        if platform=='android':self.fcm(token,data)
+                        else:self.apns(token,data)
+                    with self.db() as db:db.execute('UPDATE devices SET cursor=?,failures=0,next_attempt=0 WHERE id=?',(event['sequence'],device));db.commit()
             except Exception:
                 with self.db() as db:db.execute('UPDATE devices SET failures=?,next_attempt=? WHERE id=?',(failures+1,time.time()+min(3600,15*2**min(failures,8)),device));db.commit()
     def fcm(self,token,data):
@@ -46,7 +49,7 @@ class PushDelivery:
         credentials=service_account.Credentials.from_service_account_file(os.environ['GOOGLE_APPLICATION_CREDENTIALS'],scopes=['https://www.googleapis.com/auth/firebase.messaging'])
         credentials.refresh(Request())
         project=os.environ['ZCODER_FIREBASE_PROJECT_ID']
-        body={'message':{'token':token,'data':data,'android':{'priority':'high','ttl':'300s','collapse_key':'zcoder-activity'}}}
+        body={'message':{'token':token,'data':data,'android':{'priority':'high','ttl':'300s','collapse_key':(data['kind']+':'+(data['session'] if data['kind']=='message' else data['sequence']))[:64]}}}
         request=urllib.request.Request(f'https://fcm.googleapis.com/v1/projects/{project}/messages:send',data=json.dumps(body).encode(),headers={'Authorization':'Bearer '+credentials.token,'Content-Type':'application/json'})
         with urllib.request.urlopen(request,timeout=15) as response:response.read(65536)
     def apns(self,token,data):

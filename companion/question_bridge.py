@@ -124,5 +124,22 @@ class QuestionBridge:
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                 "updatedInput": {**request["input"], "questions": request["questions"], "answers": answer["answers"]}}}
 
+    def wait(self, request, released=lambda: False):
+        """Block until answered. Returns None when it expires or `released` hands it back to the desktop."""
+        checked = time.time()
+        while time.time() < request["expiresAt"]:
+            response = self.response(request)
+            if response:
+                self.finish(request, "answer_submitted")
+                return response
+            if time.time() - checked > 3:
+                checked = time.time()
+                if released():
+                    self.finish(request, "released")
+                    return None
+            time.sleep(0.25)
+        self.finish(request, "expired")
+        return None
+
     def finish(self, request, status):
         save(self.path(request["id"]), {**request, "status": status})

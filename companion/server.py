@@ -6,7 +6,6 @@ import base64
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -16,6 +15,8 @@ import uuid
 from urllib.parse import urlsplit, parse_qs
 
 from companion.account_usage import CodexUsageReader, AccountChanged
+from companion.health import addresses, reachable
+from companion.liveness import announce
 from companion.app import App, Problem, load_config
 from companion.pairing import PairingError, qr_svg
 from companion.paths import state_directory
@@ -66,7 +67,10 @@ def handler(app, allowed_hosts):
 
         def route(self):
             host = self.headers.get("Host", "")
-            if host not in allowed_hosts:
+            # The address a request arrived on is always this computer, whatever the router assigned today.
+            # Names stay refused, which is what stops a web page from rebinding DNS to the companion.
+            local = self.connection.getsockname()
+            if host not in allowed_hosts and not (reachable(local[0]) and host == f"{local[0]}:{local[1]}"):
                 raise Problem(403, "Unknown host.")
             origin = self.headers.get("Origin")
             if origin and origin != "http://" + host:
@@ -86,7 +90,7 @@ def handler(app, allowed_hosts):
                 body=self.body()
                 try: result=app.pairing.redeem(body.get("code"),device,body.get("name","Mobile device"))
                 except PairingError as error: raise Problem(429,str(error))
-                return self.respond(200,{**result,"computer":app.config["computer"]})
+                return self.respond(200,{**result,"computer":app.config["computer"],"addresses":addresses()})
             supplied = self.headers.get("Authorization", "")
             token=supplied.removeprefix("Bearer ") if supplied.startswith("Bearer ") else ""
             legacy=hmac.compare_digest(supplied.encode(),("Bearer "+app.config["token"]).encode())
@@ -94,10 +98,11 @@ def handler(app, allowed_hosts):
                 raise Problem(401,"Device trust expired or was revoked. Pair again with a new QR or connection code.")
             if path=="/api/pairing/invite" and self.command=="POST":
                 self.body();invite=app.pairing.invite()
+                port=self.connection.getsockname()[1]
+                # The page is usually open on the Mac itself; "localhost" would send the phone to itself.
+                host=host if not host.startswith(("localhost","127.")) else (addresses() or ["127.0.0.1"])[0]+f":{port}"
                 payload="zcoder-pair:http://"+host+"#code="+invite["code"]
-                try:invite["qrSvg"]=qr_svg(payload)
-                except ImportError:invite["qrSvg"]=None
-                return self.respond(200,{**invite,"address":"http://"+host,"qrPayload":payload})
+                return self.respond(200,{**invite,"qrSvg":qr_svg(payload),"address":"http://"+host,"qrPayload":payload})
             if path=="/api/push/config" and self.command=="GET":
                 return self.respond(200,app.push.configuration())
             if path=="/api/push/register" and self.command=="POST":
@@ -106,7 +111,7 @@ def handler(app, allowed_hosts):
                 except ValueError as error:raise Problem(400,str(error))
                 return self.respond(200,{"status":"registered"})
             if path=="/api/pairing/devices" and self.command=="GET":
-                return self.respond(200,{"devices":app.pairing.devices()})
+                return self.respond(200,{"devices":[{**d,"current":d["id"]==device} for d in app.pairing.devices() if not d["revoked"]]})
             if path=="/api/pairing/revoke" and self.command=="POST":
                 body=self.body();target=body.get("deviceId")
                 if not isinstance(target,str):raise Problem(400,"Choose a device.")
@@ -133,8 +138,7 @@ def handler(app, allowed_hosts):
                     raise Problem(400, "Invalid conversation cursor or filter.")
                 return self.respond(200, app.list_sessions(search, provider, cursor, limit, device))
             if path == "/api/health" and self.command == "GET":
-                return self.respond(200, {"protocolVersion": 1, "computer": app.config["computer"],
-                    "discovery": bool(app.runtime), "localNetworkOnly": True})
+                return self.respond(200, app.health.details() if parsed.query == "details=1" else app.health.report())
             if path == "/api/visibility/restore" and self.command == "POST" and app.runtime:
                 self.body()
                 app.runtime.catalog.restore_visibility(device)
@@ -265,26 +269,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, default=state_directory())
     parser.add_argument("--port", type=int, default=47931)
-    parser.add_argument("--vpn-address", help="Optional Tailscale IPv4 address; the private VPN supplies encryption")
-    parser.add_argument("--lan-address", help="Optional private IPv4 address for same-Wi-Fi testing; never port-forward this prototype")
+    parser.add_argument("--lan", action="store_true", help="Accept paired devices on the local network and Tailscale, not only this computer")
+    # Accepted for login agents installed before 0.4. Addresses are now detected as the network changes.
+    parser.add_argument("--vpn-address", help=argparse.SUPPRESS)
+    parser.add_argument("--lan-address", help=argparse.SUPPRESS)
     args = parser.parse_args()
     config = load_config(args.directory)
     hosts = {f"localhost:{args.port}", f"127.0.0.1:{args.port}"}
-    if args.lan_address:
-        address = ipaddress.ip_address(args.lan_address)
-        if address.version != 4 or not address.is_private or address.is_loopback:
-            parser.error("Use this Mac's private LAN IPv4 address.")
-        hosts.add(f"{address}:{args.port}")
-    if args.vpn_address:
-        try: vpn=ipaddress.ip_address(args.vpn_address)
-        except ValueError: parser.error("Invalid VPN address.")
-        if vpn not in ipaddress.ip_network("100.64.0.0/10"): parser.error("Use this computer's Tailscale IPv4 address.")
-        hosts.add(f"{vpn}:{args.port}")
     app = App(config, args.directory)
-    server = ThreadingHTTPServer(("0.0.0.0" if args.lan_address or args.vpn_address else "127.0.0.1", args.port),
+    server = ThreadingHTTPServer(("0.0.0.0" if args.lan or args.lan_address or args.vpn_address else "127.0.0.1", args.port),
                                  handler(app, hosts))
     server.timeout = 10
-    print(f"Prototype ready at http://127.0.0.1:{args.port}", flush=True)
+    announce(args.directory, args.port)
+    print(f"Z Coder companion ready at http://127.0.0.1:{args.port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

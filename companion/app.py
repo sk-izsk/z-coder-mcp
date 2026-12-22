@@ -27,6 +27,7 @@ from companion.pairing import PairingAuthority
 from companion.push import PushDelivery
 from companion.provider_tools import codex_binary
 from companion.scope import interaction_blocked
+from companion.health import Health
 from companion.thread_cost import ThreadCostCache
 
 MAX_HISTORY = 8 * 1024 * 1024
@@ -148,6 +149,7 @@ class App:
         self.pairing = PairingAuthority(self.directory)
         self.push = PushDelivery(self.directory,config["computer"]["id"])
         self.event_pump = EventPump(self)
+        self.health = Health(self)
         if config.get("discoveryEnabled"):
             self.runtime = DiscoveryRuntime(self.directory, config["computer"]["id"], config["sessions"],
                 protected_workspaces=config.get("protectedWorkspaces", []),protected_sessions=config.get("protectedSessions",[]))
@@ -179,16 +181,27 @@ class App:
             if active:
                 history["questions"] = active
         if session["provider"]=="claude":
-            try:
-                state=json.loads((self.directory/"activity"/(session["id"]+".json")).read_text())
-                if 0<=time.time()-state["updatedAt"]<120:history["activity"]=state["state"]
-            except (OSError,ValueError,KeyError,TypeError):pass
+            history["activity"]=self.claude_activity(session)
         portable=self.bridge.pending(key)
         if portable: history["questions"] = portable + history["questions"]
         if self.is_protected(session):
             history["questions"]=[{**question,"canResolve":False,"state":"protected"} for question in history["questions"]]
         if any(q.get("canResolve") and q.get("state")=="pending" for q in history["questions"]):history["activity"]="waiting_for_answer"
         return history
+
+    def claude_activity(self, session):
+        """Claude's own live registry is exact; the hook file covers sessions without one."""
+        try:
+            live=json.loads(Path(session["registry"]).read_text())
+            if live["sessionId"]==session["id"] and live.get("status") in ("busy","idle"):
+                os.kill(live["pid"],0)
+                return "working" if live["status"]=="busy" else "idle"
+        except (OSError,ValueError,KeyError,TypeError):pass
+        try:
+            state=json.loads((self.directory/"activity"/(session["id"]+".json")).read_text())
+            if 0<=time.time()-state["updatedAt"]<900:return state["state"]
+        except (OSError,ValueError,KeyError,TypeError):pass
+        return "unknown"
 
     def answer_question(self, key, request_id, body):
         session = self.session(key)

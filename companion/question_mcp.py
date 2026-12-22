@@ -8,7 +8,6 @@ import argparse
 import json
 from pathlib import Path
 import sys
-import time
 
 if __package__ in (None, ""):
     sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
@@ -17,6 +16,7 @@ from companion.catalog import Catalog
 from companion.paths import state_directory
 from companion.scope import interaction_blocked
 from companion.question_bridge import QuestionBridge
+from companion.liveness import alive
 
 SCHEMA={'type':'object','properties':{
     'provider':{'type':'string','enum':['claude','codex']},
@@ -27,7 +27,7 @@ SCHEMA={'type':'object','properties':{
 },'required':['provider','sessionId','questions'],'additionalProperties':False}
 
 
-def ask(directory,args,timeout=540):
+def ask(directory,args,timeout=540,released=lambda:False):
     config=json.loads((Path(directory)/'config.json').read_text())
     provider,sid=args.get('provider'),args.get('sessionId')
     if provider not in ('claude','codex') or not isinstance(sid,str):raise ValueError('Existing provider/session identity required')
@@ -40,13 +40,9 @@ def ask(directory,args,timeout=540):
     bridge=QuestionBridge(directory);key=provider+':'+sid
     request=bridge.create(key,{'questions':args.get('questions')},timeout=timeout)
     try:
-        while time.time()<request['expiresAt']:
-            response=bridge.response(request)
-            if response:
-                bridge.finish(request,'answer_submitted')
-                return {'requestId':request['id'],'answers':response['hookSpecificOutput']['updatedInput']['answers']}
-            time.sleep(.25)
-        bridge.finish(request,'expired');return {'status':'expired','message':'No human answer received. Ask in the desktop app; do not invent a choice.'}
+        response=bridge.wait(request,released)
+        if response:return {'requestId':request['id'],'answers':response['hookSpecificOutput']['updatedInput']['answers']}
+        return {'status':'expired','message':'No human answer received. Ask in the desktop app; do not invent a choice.'}
     except BaseException:
         bridge.finish(request,'cancelled');raise
 
@@ -61,7 +57,9 @@ def serve(directory):
             elif method=='ping':result={}
             elif method=='tools/list':result={'tools':[{'name':'ask_mobile_question','description':'Ask the human single or multiple choice questions in their paired Z Coder app. Wait for the actual tool result; never select an answer yourself.','inputSchema':SCHEMA}]}
             elif method=='tools/call' and message.get('params',{}).get('name')=='ask_mobile_question':
-                try:result={'content':[{'type':'text','text':json.dumps(ask(directory,message['params'].get('arguments',{})))}]}
+                try:
+                    if not alive(directory):raise ValueError('Companion not running')
+                    result={'content':[{'type':'text','text':json.dumps(ask(directory,message['params'].get('arguments',{}),released=lambda:not alive(directory)))}]}
                 except (ValueError,OSError,KeyError):result={'isError':True,'content':[{'type':'text','text':'Question unavailable: verify the original session identity, workspace grant and companion.'}]}
             else:
                 print(json.dumps({'jsonrpc':'2.0','id':identifier,'error':{'code':-32601,'message':'Method unavailable'}}),flush=True);continue

@@ -49,6 +49,16 @@ class BridgeWireTest {
         assertFails {BridgeCodec.connection("http://100.128.1.2:47931/#key=$secret")}
     }
 
+    @Test fun movedKeepsKeyAndPortButOnlyToPrivateAddresses() {
+        assertEquals("http://100.80.1.2:47931/#key=$secret",BridgeCodec.moved("http://192.168.2.28:47931/#key=$secret","100.80.1.2"))
+        assertFails {BridgeCodec.moved("http://192.168.2.28:47931/#key=$secret","8.8.8.8")}
+    }
+    @Test fun healthAndDevicesIgnoreFutureFieldsAndListThisDeviceFirst() {
+        val health=BridgeCodec.health("""{"computer":{"id":"m","name":"Mac"},"version":"0.4.0","new":1,"providers":{"codex":{"version":null,"ok":false,"detail":"Not found"}},"hooks":{"projects":["a"],"missing":["b"]}}""")
+        assertFalse(health.providers.getValue("codex").ok);assertEquals(listOf("b"),health.hooks.missing)
+        assertEquals("p",BridgeCodec.devices("""{"devices":[{"id":"x","name":"Old"},{"id":"p","name":"Phone","current":true}]}""").first().id)
+    }
+
     @Test fun renderWindowBoundsRowsAndBytesWithoutReordering() {
         val rows=(0..699).map {BridgeMessage("$it","assistant","x".repeat(10000),sequence=it.toLong())}
         val older=BridgeCodec.window(rows,true);val latest=BridgeCodec.window(rows,false)

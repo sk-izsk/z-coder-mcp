@@ -102,12 +102,14 @@ internal object BridgeNotifications {
 class BridgeCheckWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params) {
     override suspend fun doWork():Result {
         val context=applicationContext
-        val rows=runCatching {org.json.JSONArray(ConnectionVault(context).get("computers") ?: "[]")}.getOrElse {return Result.failure()}
+        val computers=runCatching {SavedComputer.all(ConnectionVault(context))}.getOrElse {return Result.failure()}
         val device=context.getSharedPreferences("bridge_ui",Context.MODE_PRIVATE).getString("device","default")!!
-        for(i in 0 until rows.length()) {
-            val row=rows.getJSONObject(i)
-            try {BridgeNotifications.poll(context,BridgeCodec.connection(row.getString("link")),row.getString("id"),device);BridgeNotifications.presence(context,row.getString("id"),row.getString("name"),true)}
-            catch(cancel:CancellationException) {throw cancel} catch(_:Exception) {BridgeNotifications.presence(context,row.getString("id"),row.getString("name"),false)}
+        for(computer in computers) {
+            suspend fun check(link:String) {BridgeNotifications.poll(context,BridgeCodec.connection(link),computer.id,device);BridgeNotifications.presence(context,computer.id,computer.name,true)}
+            try {
+                try {check(computer.link)} catch(cancel:CancellationException) {throw cancel}
+                catch(error:Exception) {check(relocate(computer.id,computer.link,computer.addresses,device) ?: throw error)}
+            } catch(cancel:CancellationException) {throw cancel} catch(_:Exception) {BridgeNotifications.presence(context,computer.id,computer.name,false)}
         }
         return Result.success()
     }
@@ -120,10 +122,11 @@ class BridgeReplyReceiver:BroadcastReceiver() {
             try {
                 val computer=intent.getStringExtra("computer") ?: return@launch
                 val key=intent.getStringExtra("session") ?: return@launch
-                val rows=org.json.JSONArray(ConnectionVault(context).get("computers") ?: "[]")
-                val row=(0 until rows.length()).map {rows.getJSONObject(it)}.firstOrNull {it.getString("id")==computer} ?: return@launch
-                val connection=BridgeCodec.connection(row.getString("link"))
+                val saved=SavedComputer.all(ConnectionVault(context)).firstOrNull {it.id==computer} ?: return@launch
                 val device=context.getSharedPreferences("bridge_ui",Context.MODE_PRIVATE).getString("device","default")!!
+                // Settle the address with a read first, so the reply itself is sent exactly once.
+                val here=runCatching {request(BridgeCodec.connection(saved.link),"/api/health",deviceId=device,connectMillis=3000)}.isSuccess
+                val connection=BridgeCodec.connection(if(here) saved.link else relocate(saved.id,saved.link,saved.addresses,device) ?: saved.link)
                 val choice=intent.getStringExtra("choice")
                 val requestId=intent.getStringExtra("request")
                 val path:String;val body:String

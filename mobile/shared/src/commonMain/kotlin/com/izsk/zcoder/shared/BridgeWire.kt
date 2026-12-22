@@ -77,6 +77,13 @@ class BridgeConnection(val baseUrl: String, val token: String) {
     val stale: Boolean = true, val availability: String = "unavailable", val resets:ResetSummary?=null,val accountBinding:String?=null)
 @Serializable data class UsageSnapshot(val accounts: List<UsageAccount> = emptyList(), val stale: Boolean = true)
 
+@Serializable data class ProviderHealth(val version:String?=null,val ok:Boolean=false,val detail:String="")
+@Serializable data class HookHealth(val projects:List<String> = emptyList(),val missing:List<String> = emptyList())
+@Serializable data class BridgeHealth(val computer:BridgeComputer,val version:String="",val startedAt:Double=0.0,val lastScan:Double?=null,
+    val issues:Int=0,val addresses:List<String> = emptyList(),val providers:Map<String,ProviderHealth> = emptyMap(),val hooks:HookHealth=HookHealth())
+@Serializable data class PairedDevice(val id:String,val name:String,val createdAt:Double=0.0,val expiresAt:Double=0.0,val current:Boolean=false)
+@Serializable private data class DeviceList(val devices:List<PairedDevice>)
+
 object BridgeCodec {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -115,6 +122,14 @@ object BridgeCodec {
         return checked.baseUrl + "/#key=" + checked.token
     }
 
+    /** The same computer and key at another of its addresses, after its network changed. */
+    @Throws(Exception::class)
+    fun moved(link:String,address:String):String = connection(link).let {current->
+        val port=current.baseUrl.substringAfterLast(':')
+        "http://$address:$port/#key=${current.token}".also {connection(it)}
+    }
+    @Throws(Exception::class) fun health(value:String):BridgeHealth = json.decodeFromString(value)
+    @Throws(Exception::class) fun devices(value:String):List<PairedDevice> = json.decodeFromString<DeviceList>(value).devices.sortedByDescending {it.current}
     @Throws(Exception::class) fun snapshot(value: String): BridgeSnapshot = json.decodeFromString(value)
     @Throws(Exception::class) fun history(value: String): BridgeHistory = json.decodeFromString(value)
     @Throws(Exception::class) fun receipt(value: String): BridgeReceipt = json.decodeFromString(value)

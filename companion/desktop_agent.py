@@ -13,10 +13,9 @@ LABEL='com.izsk.zcoder.companion'
 ROOT=Path(__file__).resolve().parent.parent
 
 
-def specification(address,port=47931,vpn=None):
+def specification(port=47931):
     runtime=INSTALL/'runtime';state=INSTALL/'state';logs=INSTALL/'logs'
-    args=[sys.executable,'-u','-m','companion.server','--directory',str(state),'--port',str(port),'--lan-address',address]
-    if vpn:args.extend(['--vpn-address',vpn])
+    args=[sys.executable,'-u','-m','companion.server','--directory',str(state),'--port',str(port),'--lan']
     environment={'PYTHONUNBUFFERED':'1'}
     existing=Path.home()/'Library/LaunchAgents'/f'{LABEL}.plist'
     try:previous=plistlib.loads(existing.read_bytes()).get('EnvironmentVariables',{})
@@ -30,7 +29,7 @@ def specification(address,port=47931,vpn=None):
             'EnvironmentVariables':environment,'ProcessType':'Background'}
 
 
-def install(address,port=47931,vpn=None):
+def install(port=47931):
     from tools.mobile_test import stop,MOBILE,private_file
     stop()
     domain=f'gui/{os.getuid()}'
@@ -62,27 +61,37 @@ def install(address,port=47931,vpn=None):
         source=ROOT/'dist'/name;target=runtime/'dist'/name
         if source.is_file() and source.resolve()!=target.resolve():shutil.copy2(source,target)
     target=Path.home()/'Library/LaunchAgents'/f'{LABEL}.plist';target.parent.mkdir(parents=True,exist_ok=True)
-    target.write_bytes(plistlib.dumps(specification(address,port,vpn)));target.chmod(0o600)
+    target.write_bytes(plistlib.dumps(specification(port)));target.chmod(0o600)
     subprocess.run(['launchctl','bootstrap',domain,str(target)],check=True)
     (INSTALL/'installed.json').write_text(json.dumps({'schemaVersion':1}));(INSTALL/'installed.json').chmod(0o600)
     MOBILE.mkdir(parents=True,exist_ok=True,mode=0o700)
-    private_file(MOBILE/'service.json',json.dumps({'managedByLaunchd':True,'address':address,'port':port}))
-    print('Companion installed in Application Support as a login agent. Closing the setup webpage is safe.')
+    private_file(MOBILE/'service.json',json.dumps({'managedByLaunchd':True,'port':port}))
+    print('Companion installed. It starts at login and restarts itself; closing the setup page is safe.')
+
+
+def pair(port):
+    """Open the pairing page on this computer; its key stays out of the terminal."""
+    import time,webbrowser
+    from companion.liveness import alive
+    state=state_directory()
+    for _ in range(50):
+        if alive(state):break
+        time.sleep(.2)
+    else:raise SystemExit('The companion is not running. Install it with: python3 -m companion.desktop_agent install')
+    webbrowser.open(f"http://127.0.0.1:{port}/mobile#key="+json.loads((state/'config.json').read_text())['token'])
+    print('Pairing page opened in your browser.')
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('action',choices=['prepare','install','remove']);parser.add_argument('--address');parser.add_argument('--vpn-address');parser.add_argument('--port',type=int,default=47931);args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('action',choices=['prepare','install','remove','pair']);parser.add_argument('--port',type=int,default=47931);args=parser.parse_args()
     target=Path.home()/'Library/LaunchAgents'/f'{LABEL}.plist';domain=f'gui/{os.getuid()}'
     if args.action=='remove':
         subprocess.run(['launchctl','bootout',domain+'/'+LABEL],capture_output=True);target.unlink(missing_ok=True)
         print('Login agent removed. Private state is retained in Application Support.');return
-    if not args.address:parser.error('--address is required')
-    import ipaddress
-    address=ipaddress.ip_address(args.address)
-    if address.version!=4 or not address.is_private or address.is_loopback:parser.error('Use the computer LAN IPv4 address')
     if args.action=='prepare':
-        prepared=ROOT/'reports/mobile'/f'{LABEL}.plist';prepared.parent.mkdir(parents=True,exist_ok=True);prepared.write_bytes(plistlib.dumps(specification(str(address),args.port,args.vpn_address)));prepared.chmod(0o600)
+        prepared=ROOT/'reports/mobile'/f'{LABEL}.plist';prepared.parent.mkdir(parents=True,exist_ok=True);prepared.write_bytes(plistlib.dumps(specification(args.port)));prepared.chmod(0o600)
         print('Prepared reports/mobile/'+prepared.name);return
-    install(str(address),args.port,args.vpn_address)
+    if args.action=='install':install(args.port)
+    pair(args.port)
 
 if __name__=='__main__':main()
