@@ -23,7 +23,7 @@ class AttachmentStore:
     def db(self):return closing(sqlite3.connect(self.database,timeout=10))
     def get(self,identifier,session):
         with self.db() as db:
-            db.row_factory=sqlite3.Row;row=db.execute('SELECT * FROM uploads WHERE id=? AND session=?',(identifier,session)).fetchone()
+            db.row_factory=sqlite3.Row;row=db.execute('SELECT * FROM uploads WHERE id=? AND session=?',(str(identifier).lower(),session)).fetchone()
         if not row:raise ValueError('Attachment unavailable')
         return dict(row)
     def create(self,identifier,session,name,size,sha):
@@ -69,6 +69,8 @@ class AttachmentStore:
             if digest!=row['sha']:raise ValueError('File checksum mismatch')
             with self.db() as db:db.execute('UPDATE uploads SET status=? WHERE id=?',('ready',row['id']));db.commit()
             return self.get(identifier,session)
+    def ready(self,session):
+        with self.db() as db:return [r[0] for r in db.execute("SELECT id FROM uploads WHERE session=? AND status='ready'",(session,))]
     def references(self,session,identifiers):
         if not isinstance(identifiers,list) or len(identifiers)>10 or len(set(identifiers))!=len(identifiers):raise ValueError('Choose at most ten attachments')
         lines=[]

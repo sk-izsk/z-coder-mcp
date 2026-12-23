@@ -1,17 +1,25 @@
 """Versioned standard Claude API-equivalent estimates, never subscription charges.
 
-Rates verified 2026-12-12 at the linked provider documentation. Unsupported model,
+Rates verified 2026-12-22 at the linked provider documentation. Unsupported model,
 unknown counters and unknown cache TTL produce unknown or bounded estimates.
 No paid reset prices, subscription deductions, speed or regional surcharges are inferred.
 """
 from companion.usage import _number
 
 SOURCE='https://platform.claude.com/docs/en/about-claude/pricing'
-VERIFIED='2026-12-12'
+VERIFIED='2026-12-22'
 # USD per million: uncached input, output, 5-minute write, 1-hour write, cache hit.
 RATES={
+    'claude-fable-5-2':(8,40,10,16,.2),
+    'claude-fable-5-1':(10,50,12.5,20,.25),
+    'claude-fable-5':(10,50,12.5,20,1),
+    'claude-opus-5-6':(4,20,5,8,.2),
     'claude-opus-5-5':(4,20,5,8,.2),
+    **{'claude-opus-'+version:(5,25,6.25,10,.5) for version in ('5','4-8','4-7','4-6')},
+    'claude-sonnet-5-6':(2,10,2.5,4,.1),
     'claude-sonnet-5-5':(2,10,2.5,4,.1),
+    'claude-sonnet-5':(2,10,2.5,4,.2),
+    'claude-sonnet-4-6':(3,15,3.75,6,.3),
     'claude-haiku-5-5':(.1,.5,.125,.2,.01),
     'claude-haiku-4-5-20251001':(1,5,1.25,2,.1),
 }

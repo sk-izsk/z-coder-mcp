@@ -9,7 +9,7 @@ import time
 import sqlite3
 
 from companion.catalog import Catalog, Source, discover
-from companion.scope import interaction_blocked
+from companion.scope import accepts_messages, interaction_blocked
 
 
 class DiscoveryRuntime:
@@ -85,6 +85,7 @@ class DiscoveryRuntime:
             if not row:
                 return None
             source = Source(provider, sid, Path(row["path"]), row["cwd"], row["title"], row["model"], bool(row["archived"]), row["origin"], row["registry"])
+        background = False
         base = {"provider": provider, "id": sid, "workspace": source.cwd, "title": source.title,
                 "transcript": str(source.path), "registry": source.registry, "binary": codex_binary or ""}
         can_send = False; mode = "unavailable"
@@ -101,10 +102,11 @@ class DiscoveryRuntime:
                 metadata = json.loads(Path(source.registry).read_text())
                 start = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(metadata["pid"])], capture_output=True, text=True,
                     timeout=2, env={**os.environ, "TZ": "UTC"})
-                can_send = metadata.get("sessionId") == sid and metadata.get("cwd") == source.cwd and metadata.get("entrypoint") == "claude-desktop" and metadata.get("peerProtocol") == 1 and start.returncode == 0 and " ".join(start.stdout.split()) == " ".join(metadata.get("procStart", "").split())
+                can_send = metadata.get("sessionId") == sid and metadata.get("cwd") == source.cwd and accepts_messages(metadata) and start.returncode == 0 and " ".join(start.stdout.split()) == " ".join(metadata.get("procStart", "").split())
                 if can_send:
-                    mode = "inbox"; reason = "Connected to the original Claude desktop session."
+                    mode = "inbox"; background = metadata.get("kind") == "bg"
+                    reason = "Running in the background on your Mac." if background else "Connected to the original Claude desktop session."
             except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired):
                 pass
-        base.update(canSend=can_send, sendMode=mode, statusDetail=reason)
+        base.update(canSend=can_send, sendMode=mode, statusDetail=reason, background=background)
         return base

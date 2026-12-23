@@ -1,3 +1,5 @@
+import SwiftUI
+import PhotosUI
 import Foundation
 import Observation
 import Security
@@ -7,7 +9,18 @@ import CryptoKit
 import UIKit
 
 private struct BridgeHTTPError: Error { let status: Int; let message: String }
-private final class RefuseRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+/// Refuses redirects, and any certificate but the paired Mac's. Names and expiry add nothing to that.
+private final class PinnedMac: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let expected:String?
+    /// The certificate shown on first contact, for a typed code.
+    private(set) var seen=""
+    init(_ expected:String?) {self.expected=expected}
+    func urlSession(_ session:URLSession,task:URLSessionTask,didReceive challenge:URLAuthenticationChallenge,completionHandler:@escaping (URLSession.AuthChallengeDisposition,URLCredential?)->Void) {
+        guard challenge.protectionSpace.authenticationMethod==NSURLAuthenticationMethodServerTrust,let trust=challenge.protectionSpace.serverTrust,
+              let certificate=(SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first else {completionHandler(.performDefaultHandling,nil);return}
+        seen=Data(SHA256.hash(data:SecCertificateCopyData(certificate) as Data)).base64EncodedString().replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")
+        if expected==nil || seen==expected {completionHandler(.useCredential,URLCredential(trust:trust))} else {completionHandler(.cancelAuthenticationChallenge,nil)}
+    }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 }
@@ -35,7 +48,7 @@ private enum ConnectionKeychain {
 struct DraftFile:Identifiable,Sendable,Codable {let id:String;let name:String;let path:String;let size:Int64;var status:String="uploading";var progress:Double=0}
 
 struct ComputerProfile:Identifiable {let id:String;let name:String;var status:String="reconnecting"}
-private struct SavedComputer:Codable {let id:String;let name:String;let link:String}
+private struct SavedComputer:Codable {let id:String;let name:String;var link:String;var addresses:[String]?}
 @MainActor @Observable final class BridgeStore {
     var files:[String:[DraftFile]]=[:]
     var computers:[ComputerProfile]=[]
@@ -43,7 +56,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
     var notificationChat:String?
     var notificationUsage=false
     var resetMessage:String?
-    var pushStatus="Background push is not configured."
+    var pushStatus=""
     @ObservationIgnored private var saved:[String:SavedComputer]=[:]
     @ObservationIgnored private var pendingRemember=false
     @ObservationIgnored private var pendingLink=""
@@ -70,6 +83,29 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
     var viewingEarlier=false
     var hasNewer=false
     var selectedSession:BridgeSession?
+    var inboxes:[String:BridgeInbox]=[:]
+    var answering:Set<String>=[]
+    var inboxNote:String?
+    var waitingCount:Int {inboxes.values.reduce(0) {$0+$1.waiting.count}}
+    var health:BridgeHealth?
+    var devices:[PairedDevice]=[]
+    var alerts:AlertSettings?
+    var steps:[BridgeStep]=[]
+    /// The message a search hit pointed at.
+    var focus:Int64?
+    var hits:[MessageHit]=[]
+    var changes:ProjectChanges?
+    var launch:LaunchOptions?
+    /// The model and effort picked for a chat, sent with its next message.
+    var choices:[String:ModelChoice]=[:]
+    var usageHistory:UsageHistory?
+    var starting=false
+    var startNote:String?
+    @ObservationIgnored private var launchCommand=(asked:[String](),id:"")
+    var byProject=UserDefaults.standard.bool(forKey:"byProject") {didSet {UserDefaults.standard.set(byProject,forKey:"byProject")}}
+    /// shortcut: saved prompts live on this device; move them to the Mac if they should follow the user.
+    var prompts=UserDefaults.standard.stringArray(forKey:"prompts") ?? [] {didSet {UserDefaults.standard.set(prompts,forKey:"prompts")}}
+    @ObservationIgnored private let images=NSCache<NSString,UIImage>()
     var hidden:Set<String>
     var uncertainKeys:Set<String>
     @ObservationIgnored private var connection:BridgeConnection?
@@ -78,7 +114,6 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
     @ObservationIgnored private var foreground=false
     @ObservationIgnored private var polling:Task<Void,Never>?
     @ObservationIgnored private var heartbeats:Task<Void,Never>?
-    @ObservationIgnored private let redirects=RefuseRedirects()
     @ObservationIgnored private let deviceID:String
     @ObservationIgnored private var searchQuery=""
     @ObservationIgnored private var searchProvider="All"
@@ -98,7 +133,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
         if let secret=ConnectionKeychain.read() {
             if let data=secret.data(using:.utf8),let rows=try? JSONDecoder().decode([SavedComputer].self,from:data) {
                 saved=Dictionary(rows.map {($0.id,$0)},uniquingKeysWith: {_,new in new})
-                computers=rows.map {ComputerProfile(id:$0.id,name:$0.name)}
+                computers=rows.map {ComputerProfile(id:$0.id,name:$0.name,status:BridgeCodec.shared.mustPairAgain(link:$0.link) ? "pair_again":"reconnecting")}
                 let selected=UserDefaults.standard.string(forKey:"selectedComputer") ?? ""
                 if let initial=saved[selected] ?? rows.first {Task {await connect(initial.link,remember:true)}}
             } else {Task {await connect(secret,remember:true)}}
@@ -124,19 +159,26 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
         polling=Task {
             var tick=0
             while !Task.isCancelled {
-                if tick % 6==0 || !online {_=await refresh();await refreshUsage();if heartbeats==nil {heartbeats=Task {await checkComputers();heartbeats=nil}}}
-                await refreshHistory();await pollEvents(); tick += 1
+                if tick % 6==0 || !online {_=await refresh();await refreshHealth();await refreshUsage();if heartbeats==nil {heartbeats=Task {await checkComputers();heartbeats=nil}}}
+                await refreshHistory();await refreshInbox(selectedComputer);await pollEvents(); tick += 1
                 do {try await Task.sleep(for:.seconds(online ? 3:6))} catch {return}
             }
         }
     }
-    func pair(address:String,code:String) async -> Bool {
+    func pair(address:String,code:String,fingerprint:String) async -> Bool {
         do {
             let base=try BridgeCodec.shared.pairingAddress(value:address)
             let body=String(data:try JSONSerialization.data(withJSONObject:["code":code,"name":"iPhone or iPad"]),encoding:.utf8)!
-            let text=try await request(BridgeConnection(baseUrl:base,token:""),"/api/pair",body:body)
+            // A scanned code brings the Mac's fingerprint. A typed one trusts what this address shows now, and only that from here on.
+            var pin=fingerprint
+            if pin.isEmpty,base.hasPrefix("https:") {
+                // Its own session, so later requests cannot reuse this unchecked connection.
+                let first=PinnedMac(nil),once=URLSession(configuration:.ephemeral);defer {once.finishTasksAndInvalidate()}
+                _=try await once.data(for:URLRequest(url:URL(string:base+"/api/health")!,timeoutInterval:8),delegate:first);pin=first.seen
+            }
+            let text=try await request(BridgeConnection(baseUrl:base,token:"",fingerprint:pin),"/api/pair",body:body)
             guard let result=try JSONSerialization.jsonObject(with:Data(text.utf8)) as? [String:Any],let token=result["token"] as? String else {return false}
-            await connect(base+"/#key="+token,remember:true);return online
+            await connect(BridgeCodec.shared.link(connection:BridgeConnection(baseUrl:base,token:token,fingerprint:pin)),remember:true);return online
         } catch {self.error=(error as? BridgeHTTPError)?.message ?? "Check the computer address and generate a fresh code.";return false}
     }
     func connect(_ link:String,remember:Bool) async {
@@ -147,33 +189,38 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
             polling?.cancel(); epoch += 1; selectionEpoch += 1; connection=next
             let attempt=epoch
             snapshot=nil; online=false; connecting=true; error=nil; keyRejected=false
-            activeKey=nil; history=nil; messages=[]; sending=false;selectedSession=nil;details=nil;usage=nil;notificationChat=nil
+            activeKey=nil; history=nil; messages=[]; sending=false;selectedSession=nil;details=nil;usage=nil;usageHistory=nil;notificationChat=nil;health=nil;devices=[];alerts=nil
             if await refresh(), attempt==epoch {
                 await configurePush()
                 do {if remember {try saveProfiles()}}
                 catch {self.error="Connected for this launch. Secure storage is unavailable; paste the link again after closing the app."}
             }
             if attempt==epoch {restartPolling()}
-        } catch {self.error="Paste the complete private connection link from your Mac."}
+        } catch {
+            guard let old=saved.values.first(where:{$0.link==link}) else {self.error="Paste the complete private connection link from your Mac.";return}
+            // Paired before connections were encrypted.
+            polling?.cancel();epoch += 1;selectionEpoch += 1;connection=nil;snapshot=nil;online=false;connecting=false;activeKey=nil
+            selectedComputer=old.id;keyRejected=true;self.error="Connections to your Mac are encrypted now. Pair once more to continue."
+        }
     }
     func disconnect() {
         polling?.cancel(); epoch += 1; selectionEpoch += 1; connection=nil
-        if let selectedComputer {saved.removeValue(forKey:selectedComputer)}
+        if let selectedComputer {saved.removeValue(forKey:selectedComputer);inboxes.removeValue(forKey:selectedComputer)}
         try? saveProfiles();computers=saved.values.map {ComputerProfile(id:$0.id,name:$0.name)}
         snapshot=nil; online=false; activeKey=nil; history=nil; messages=[]; error=nil; delivery=nil; sending=false;selectedSession=nil;details=nil;usage=nil;selectedComputer=nil
         if let first=saved.keys.sorted().first {Task {await switchComputer(first)}}
     }
-    private func request(_ connection:BridgeConnection,_ path:String,body:String?=nil) async throws -> String {
+    private func request(_ connection:BridgeConnection,_ path:String,body:String?=nil,timeout:TimeInterval?=nil) async throws -> String {
         guard let url=URL(string:connection.baseUrl+path) else {throw URLError(.badURL)}
         let cacheKey=connection.baseUrl+path+deviceID+SHA256.hash(data:Data(connection.token.utf8)).description
         let cached=body==nil ? pageCache[cacheKey]:nil
-        var request=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:body==nil ? 10:45)
+        var request=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:timeout ?? (body==nil ? 10:45))
         request.setValue("Bearer \(connection.token)",forHTTPHeaderField:"Authorization")
         request.setValue("application/json",forHTTPHeaderField:"Accept")
         request.setValue(deviceID,forHTTPHeaderField:"X-ZCoder-Device")
         if let cached {request.setValue(cached.tag,forHTTPHeaderField:"If-None-Match")}
         if let body {request.httpMethod="POST"; request.httpBody=Data(body.utf8); request.setValue("application/json",forHTTPHeaderField:"Content-Type")}
-        let (data,response)=try await session.data(for:request,delegate:redirects)
+        let (data,response)=try await session.data(for:request,delegate:PinnedMac(connection.fingerprint))
         if (response as? HTTPURLResponse)?.statusCode==304,let cached {return cached.body}
         guard data.count <= 10*1024*1024, let text=String(data:data,encoding:.utf8), let response=response as? HTTPURLResponse else {throw URLError(.cannotDecodeContentData)}
         guard (200...299).contains(response.statusCode) else {throw BridgeHTTPError(status:response.statusCode,message:BridgeCodec.shared.error(value:text,status:Int32(response.statusCode)))}
@@ -196,30 +243,108 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
             } else {next=page}
             guard attempt==epoch,filter==searchEpoch, !Task.isCancelled else {return false}
             selectedSession=next.sessions.first {$0.key==activeKey} ?? selectedSession
-            if pendingRemember {saved[next.computer.id]=SavedComputer(id:next.computer.id,name:next.computer.name,link:pendingLink);UserDefaults.standard.set(next.computer.id,forKey:"selectedComputer")}
+            if pendingRemember {saved[next.computer.id]=SavedComputer(id:next.computer.id,name:next.computer.name,link:pendingLink,addresses:saved[next.computer.id]?.addresses);UserDefaults.standard.set(next.computer.id,forKey:"selectedComputer")}
             computers.removeAll {$0.id==next.computer.id};computers.append(ComputerProfile(id:next.computer.id,name:next.computer.name,status:"online"));selectedComputer=next.computer.id
             presence(next.computer.id,next.computer.name,"online")
             snapshot=next; online=true; connecting=false; error=nil; keyRejected=false
             return true
         } catch {
             guard attempt==epoch, !Task.isCancelled else {return false}
+            if !(error is BridgeHTTPError),let id=selectedComputer,let link=await relocate(id),attempt==epoch {
+                self.connection=try? BridgeCodec.shared.connection(link:link);pendingLink=link;saved[id]?.link=link;try? saveProfiles()
+                return await refresh()
+            }
+            guard attempt==epoch, !Task.isCancelled else {return false}
             online=false; connecting=false
             keyRejected=(error as? BridgeHTTPError)?.status==401
             if let selectedComputer,let index=computers.firstIndex(where:{$0.id==selectedComputer}) {computers[index].status=keyRejected ? "pair_again":"offline";presence(selectedComputer,computers[index].name,computers[index].status)}
-            self.error=(error as? BridgeHTTPError)?.message ?? "Mac unreachable. Keep the bridge running, allow local-network access and use the same Wi-Fi."
+            self.error=(error as? BridgeHTTPError)?.message ?? "Can’t reach this Mac. Check that it is awake and on the same Wi-Fi, or that Tailscale is on."
             return false
         }
     }
+    /// A Mac changes address with its network. Ask each one it has reported; its identity must match.
+    private func relocate(_ id:String) async -> String? {
+        guard let old=saved[id] else {return nil}
+        for address in old.addresses ?? [] {
+            guard let link=try? BridgeCodec.shared.moved(link:old.link,address:address),link != old.link,let candidate=try? BridgeCodec.shared.connection(link:link),
+                  let text=try? await request(candidate,"/api/health",timeout:2.5),let found=try? BridgeCodec.shared.health(value:text),found.computer.id==id else {continue}
+            return link
+        }
+        return nil
+    }
+    private func refreshHealth(details:Bool=false) async {
+        guard let connection else {return};let attempt=epoch
+        guard let text=try? await request(connection,"/api/health"+(details ? "?details=1":"")),let next=try? BridgeCodec.shared.health(value:text),attempt==epoch else {return}
+        if !next.addresses.isEmpty,saved[next.computer.id] != nil,saved[next.computer.id]?.addresses != next.addresses {saved[next.computer.id]?.addresses=next.addresses;try? saveProfiles()}
+        if details || health==nil {health=next}
+        else if let old=health {health=BridgeHealth(computer:next.computer,version:next.version,startedAt:next.startedAt,lastScan:next.lastScan,issues:next.issues,addresses:next.addresses,providers:old.providers,hooks:old.hooks,androidBuild:nil)}
+    }
+    func loadComputer() async {
+        await refreshHealth(details:true)
+        guard let connection else {return};let attempt=epoch
+        if let text=try? await request(connection,"/api/pairing/devices"),let next=try? BridgeCodec.shared.devices(value:text),attempt==epoch {devices=next}
+        if let text=try? await request(connection,"/api/alerts"),let next=try? BridgeCodec.shared.alerts(value:text),attempt==epoch {alerts=next}
+    }
+    func setAlert(_ name:String,_ value:Any) async {
+        guard let connection else {return}
+        do {alerts=try BridgeCodec.shared.alerts(value:try await request(connection,"/api/alerts",body:json([name:value,"timezone":TimeZone.current.identifier])))}
+        catch {self.error="Couldn’t save that alert setting. Check the connection and try again."}
+    }
+    /// Pin, mute or rename, for all of the user's devices.
+    func setChat(_ key:String,_ name:String,_ value:Any) async {
+        guard let connection else {return}
+        do {_=try await request(connection,"/api/sessions/\(key)/prefs",body:json([name:value]));_=await refresh()}
+        catch {inboxNote="Couldn’t save that. Check the connection and try again."}
+    }
+    func revoke(_ device:PairedDevice) async {
+        guard let connection else {return}
+        do {_=try await request(connection,"/api/pairing/revoke",body:json(["deviceId":device.id]));await loadComputer()}
+        catch {self.error="Could not remove \(device.name). Check the connection and try again."}
+    }
+    private func link(_ computer:String) -> BridgeConnection? {computer==selectedComputer ? connection:saved[computer].flatMap {try? BridgeCodec.shared.connection(link:$0.link)}}
+    private func loadInbox(_ computer:String) async throws {
+        guard let target=link(computer) else {return}
+        let next=try BridgeCodec.shared.inbox(value:try await request(target,"/api/inbox"))
+        if next.computer.id==computer {inboxes[computer]=next}
+    }
+    private func refreshInbox(_ computer:String?) async {if let computer {try? await loadInbox(computer)}}
+    /// Answers a question or approval on any paired Mac. The Mac accepts one answer per request, so asking again is safe.
+    func respond(_ computer:String,_ key:String,_ id:String,_ answers:[String:[String]],_ text:[String:String]) async {
+        guard let target=link(computer),!answering.contains(id) else {return}
+        answering.insert(id);inboxNote=nil
+        let note:String
+        do {note=try BridgeCodec.shared.receipt(value:try await request(target,"/api/sessions/\(key)/questions/\(id)/answer",body:BridgeCodec.shared.answer(answers:answers,text:text))).displayText}
+        catch let error as BridgeHTTPError where error.status<500 {note=error.message}
+        catch {note="Couldn’t confirm your answer. If it still shows here, try again."}
+        answering.remove(id);inboxNote=note
+        if activeKey==key {delivery=note}
+        await refreshInbox(computer);if activeKey==key {await refreshHistory()}
+    }
+    private func change(_ computer:String,_ path:String,_ body:[String:Any]) async {
+        guard let target=link(computer) else {return}
+        do {_=try await request(target,path,body:json(body))} catch {inboxNote="Couldn’t save that. Check the connection and try again."}
+        await refreshInbox(computer)
+    }
+    func askOn(_ computer:String,_ mode:String) async {await change(computer,"/api/presence",["mode":mode])}
+    func clearRecent() async {for (id,inbox) in inboxes where !inbox.recent.isEmpty {await change(id,"/api/inbox/dismiss",["sequences":inbox.recent.map {$0.sequence}])}}
+    private func json(_ value:[String:Any]) throws -> String {String(data:try JSONSerialization.data(withJSONObject:value),encoding:.utf8)!}
     func retry() async {_=await refresh(); await refreshHistory()}
-    func select(_ key:String?) {
-        selectionEpoch += 1; activeKey=key; selectedSession=snapshot?.sessions.first {$0.key==key}; history=nil; messages=[]; nextBefore=nil; delivery=nil; historyError=nil; loadingHistory=key != nil;viewingEarlier=false;hasNewer=false;details=nil
-        if key != nil {Task {await refreshHistory()}}
+    /// `at` opens the chat at that message instead of the newest one.
+    func select(_ key:String?,at:Int64?=nil) {
+        selectionEpoch += 1; activeKey=key; focus=at; steps=[]; changes=nil; selectedSession=snapshot?.sessions.first {$0.key==key}; history=nil; messages=[]; nextBefore=nil; delivery=nil; historyError=nil; loadingHistory=key != nil;viewingEarlier=false;hasNewer=false;details=nil
+        guard let key else {return}
+        Task {
+            // A chat opened from search, the inbox or an alert may not be in the loaded list.
+            if selectedSession==nil,let connection,let found=(try? await request(connection,"/api/sessions/\(key)")).flatMap({try? BridgeCodec.shared.session(value:$0)}),activeKey==key {selectedSession=found}
+            await refreshHistory()
+        }
     }
     func refreshHistory(before:Int64?=nil) async {
         guard let connection, let key=activeKey, online else {return}
         let attempt=epoch; let selection=selectionEpoch
         do {
-            let suffix=before.map {"?limit=50&before=\($0)"} ?? "?limit=50"
+            let jump=history==nil ? focus:nil
+            let suffix=jump.map {"?limit=50&around=\($0)"} ?? before.map {"?limit=50&before=\($0)"} ?? "?limit=50"
             let text=try await request(connection,"/api/sessions/\(key)/messages\(suffix)")
             let page=try BridgeCodec.shared.history(value:text)
             guard attempt==epoch, selection==selectionEpoch, !Task.isCancelled else {return}
@@ -232,7 +357,14 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
             if before != nil {messages=BridgeCodec.shared.window(messages:combined,keepOldest:true)}
             else if viewingEarlier && !reset {messages=base.map {old in page.messages.first {$0.id==old.id} ?? old}}
             else {messages=BridgeCodec.shared.window(messages:combined,keepOldest:false)}
+            if reset {steps=page.steps}
+            else {
+                let fresh=Dictionary(page.steps.map {($0.id,$0)},uniquingKeysWith:{_,new in new});let known=Set(steps.map(\.id))
+                let kept=steps.map {fresh[$0.id] ?? $0},added=page.steps.filter {!known.contains($0.id)}
+                steps=before==nil ? kept+added:added+kept
+            }
             if before==nil || reset {history=page}
+            if jump != nil {viewingEarlier=true}
             if before != nil || wasEmpty || reset {nextBefore=page.nextBefore?.int64Value}
             else if !viewingEarlier && combined.count>messages.count {nextBefore=messages.first?.sequence}
             hasNewer=viewingEarlier && (page.messages.last?.sequence ?? 0)>(messages.last?.sequence ?? 0)
@@ -246,7 +378,46 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
         }
     }
     func older() async {if let nextBefore {viewingEarlier=true;await refreshHistory(before:nextBefore)}}
-    func latest() async {messages=[];nextBefore=nil;viewingEarlier=false;hasNewer=false;await refreshHistory()}
+    func latest() async {focus=nil;messages=[];nextBefore=nil;viewingEarlier=false;hasNewer=false;await refreshHistory()}
+    func image(_ path:String) async -> UIImage? {
+        guard let connection,let key=activeKey,let encoded=path.addingPercentEncoding(withAllowedCharacters:.alphanumerics) else {return nil}
+        if let known=images.object(forKey:(key+path) as NSString) {return known}
+        var request=URLRequest(url:URL(string:connection.baseUrl+"/api/sessions/\(key)/image?path="+encoded)!,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:20)
+        request.setValue("Bearer \(connection.token)",forHTTPHeaderField:"Authorization");request.setValue(deviceID,forHTTPHeaderField:"X-ZCoder-Device")
+        guard let (data,response)=try? await session.data(for:request,delegate:PinnedMac(connection.fingerprint)),(response as? HTTPURLResponse)?.statusCode==200,data.count<=10*1024*1024,
+              let image=await UIImage(data:data)?.byPreparingThumbnail(ofSize:CGSize(width:1600,height:1600)) else {return nil}
+        images.setObject(image,forKey:(key+path) as NSString,cost:Int(image.size.width*image.size.height*4));return image
+    }
+    func loadLaunch() async {
+        guard let connection else {return};launch=nil;startNote=nil
+        do {launch=try BridgeCodec.shared.launchOptions(value:try await request(connection,"/api/launch"))} catch {startNote="Couldn’t ask the Mac what it can start. Check the connection."}
+    }
+    /// The new chat's key. Asking again with the same choices reuses the same ID, so the Mac never starts the chat twice.
+    func start(_ provider:String,_ project:String,_ text:String,_ model:String,_ effort:String) async -> String? {
+        guard let connection,!starting else {return nil}
+        let asked=[provider,project,text,model,effort];if launchCommand.asked != asked {launchCommand=(asked,UUID().uuidString)}
+        starting=true;startNote=nil;defer {starting=false}
+        do {
+            let receipt=try BridgeCodec.shared.receipt(value:try await request(connection,"/api/launch",body:BridgeCodec.shared.launch(provider:provider,project:project,text:text,model:model,effort:effort,commandId:launchCommand.id)))
+            if receipt.status != "unknown" {launchCommand=([],"")}
+            if receipt.status=="started",let key=receipt.sessionKey {_=await refresh();return key}
+            startNote=receipt.message ?? receipt.displayText
+        } catch {startNote=(error as? BridgeHTTPError)?.message ?? "No answer from the Mac. Press Start again; it will not start twice."}
+        return nil
+    }
+    func stop(_ key:String) async {
+        guard let connection else {return}
+        let note:String
+        do {_=try await request(connection,"/api/sessions/\(key)/stop",body:"{}");note="Stopped."} catch {note=(error as? BridgeHTTPError)?.message ?? "Couldn’t confirm that it stopped. Check the connection."}
+        if activeKey==key {delivery=note};_=await refresh();await refreshHistory()
+    }
+    func loadChanges(_ key:String) async {
+        guard let connection else {return}
+        let next:ProjectChanges
+        do {next=try BridgeCodec.shared.changes(value:try await request(connection,"/api/sessions/\(key)/changes"))}
+        catch {next=ProjectChanges(available:false,reason:(error as? BridgeHTTPError)?.message ?? "Couldn’t load the changed files. Check the connection.",branch:"",files:[],truncated:false)}
+        if activeKey==key {changes=next}
+    }
     func hide(_ key:String) {
         hidden.insert("\(snapshot?.computer.id ?? ""):\(key)");UserDefaults.standard.set(Array(hidden),forKey:"hiddenChats")
         if let connection {Task {_=try? await request(connection,"/api/sessions/\(key)/visibility",body:BridgeCodec.shared.visibility(hidden:true))}}
@@ -270,8 +441,9 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
         let attempt=epoch
         for value in Array(saved.values) where value.id != selectedComputer {
             let status:String
-            do {let connection=try BridgeCodec.shared.connection(link:value.link);_=try await request(connection,"/api/health");status="online"}
-            catch {status=(error as? BridgeHTTPError)?.status==401 ? "pair_again":"offline"}
+            if BridgeCodec.shared.mustPairAgain(link:value.link) {status="pair_again"} else {do {try await loadInbox(value.id);status="online"}
+            catch let error as BridgeHTTPError {status=error.status==401 ? "pair_again":"online"}
+            catch {status="offline"}}
             if attempt==epoch,let index=computers.firstIndex(where:{$0.id==value.id}) {computers[index].status=status;presence(value.id,value.name,status)}
         }
     }
@@ -280,7 +452,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
         if status=="online" {defaults.set(status,forKey:"presence:"+computer);defaults.set(Date().timeIntervalSince1970,forKey:"seen:"+computer);defaults.set(0,forKey:"miss:"+computer);return}
         let misses=defaults.integer(forKey:"miss:"+computer)+1;defaults.set(misses,forKey:"miss:"+computer)
         guard previous != nil,previous != status,status=="pair_again" || (misses>=3 && Date().timeIntervalSince1970-defaults.double(forKey:"seen:"+computer)>45) else {return}
-        let content=UNMutableNotificationContent();content.title=name;content.body=status=="pair_again" ? "Pair again · device trust expired or was revoked":"Computer offline · waiting to reconnect";content.sound = .default;content.userInfo=["computer":computer,"session":""]
+        let content=UNMutableNotificationContent();content.title=name;content.body=status=="pair_again" ? "Pair again. This device is no longer trusted.":"Offline. Waiting to reconnect.";content.sound = .default;content.userInfo=["computer":computer,"session":""]
         Task {do {try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:computer+":connection",content:content,trigger:nil));defaults.set(status,forKey:"presence:"+computer)} catch {}}
     }
     private func configurePush() async {
@@ -290,17 +462,17 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
             let data=try JSONSerialization.jsonObject(with:Data(text.utf8)) as? [String:Any]
             let configured=(data?["ios"] as? [String:Any])?["configured"] as? Bool ?? false
             if configured && Bundle.main.object(forInfoDictionaryKey:"ZCoderRemotePushEnabled") as? Bool == true {
-                pushStatus="Remote push configured; waiting for Apple registration."
+                pushStatus="Waiting for Apple to confirm background alerts."
                 UIApplication.shared.registerForRemoteNotifications()
                 if let token=BridgeNotificationRouter.shared.apnsToken {await registerAPNS(token)}
-            } else {pushStatus="Foreground alerts available. Remote push needs an APNs-configured signed build; LiveContainer cannot receive remote push."}
+            } else {pushStatus="Alerts show while Z Coder is open. Alerts in the background need a signed app from an Apple developer account."}
         } catch {pushStatus="Notification configuration unavailable."}
     }
     func registerAPNS(_ token:String) async {
         guard let connection else {return}
         do {
             let body=String(data:try JSONSerialization.data(withJSONObject:["platform":"ios","token":token]),encoding:.utf8)!
-            _=try await request(connection,"/api/push/register",body:body);pushStatus="Apple push registered."
+            _=try await request(connection,"/api/push/register",body:body);pushStatus="Background alerts are on."
         } catch {pushStatus="Apple push registration could not reach this computer."}
     }
     func allowNotifications() async {
@@ -321,11 +493,13 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
                 let key=event["sessionKey"] as? String ?? ""
                 content.threadIdentifier=computer+":"+key
                 content.userInfo=["computer":computer,"session":key,"kind":event["kind"] as? String ?? ""]
-                if event["kind"] as? String=="message" {content.categoryIdentifier="chat"}
+                let aboutChat=["message","finished","failed"].contains(event["kind"] as? String ?? "")
+                if aboutChat {content.categoryIdentifier="chat"}
                 if event["kind"] as? String=="question",let requestID=event["requestId"] as? String {
                     let text=try await request(connection,"/api/sessions/"+key+"/messages?limit=1")
                     let history=try BridgeCodec.shared.history(value:text)
                     if let question=history.questions.first(where:{$0.id==requestID && $0.canResolve && $0.state=="pending"}),question.kind != "approval",question.questions.count==1,!question.questions[0].multiSelect {
+                        content.body=question.questions[0].text
                         let choices=Array(question.questions[0].options.prefix(3))
                         let actions=choices.enumerated().map {index,choice in UNNotificationAction(identifier:"choice-\(index)",title:choice,options:[.authenticationRequired])}
                         let category="question-"+requestID
@@ -336,7 +510,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
                         content.categoryIdentifier=category;content.userInfo["request"]=requestID;content.userInfo["choices"]=choices
                     }
                 }
-                try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:event["kind"] as? String=="message" ? computer+":message:"+key:computer+":"+String(describing:event["sequence"] ?? ""),content:content,trigger:nil))
+                try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:aboutChat ? computer+":message:"+key:computer+":"+String(describing:event["sequence"] ?? ""),content:content,trigger:nil))
             }
             UserDefaults.standard.set(cursor,forKey:cursorKey)
         } catch { }
@@ -354,7 +528,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
                 let historyText=try await request(connection,"/api/sessions/"+key+"/messages?limit=1")
                 let history=try BridgeCodec.shared.history(value:historyText)
                 guard let question=history.questions.first(where:{$0.id==requestID && $0.canResolve && $0.state=="pending"}),question.kind != "approval",question.questions.count==1,!question.questions[0].multiSelect,question.questions[0].options.contains(choice) else {delivery="This question is no longer available. Open the chat to review.";return}
-                await submit(connection,key:key,path:"/api/sessions/"+key+"/questions/"+requestID+"/answer",body:BridgeCodec.shared.answer(answers:[question.questions[0].text:[choice]]),clearDraft:false)
+                await submit(connection,key:key,path:"/api/sessions/"+key+"/questions/"+requestID+"/answer",body:BridgeCodec.shared.answer(answers:[question.questions[0].text:[choice]],text:[:]),clearDraft:false)
             } else if let text,!text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,text.count<=8000 {
                 guard !uncertainKeys.contains(computer+":"+key) else {delivery="Check the previous uncertain reply before sending again.";return}
                 await submit(connection,key:key,path:"/api/sessions/"+key+"/messages",body:BridgeCodec.shared.command(text:text,commandId:UUID().uuidString),clearDraft:true)
@@ -391,8 +565,14 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
     }
     func search(_ query:String,provider:String) {
         searchQuery=String(query.prefix(500));searchProvider=provider;searchEpoch += 1;searchTask?.cancel()
+        hits=[]
         if let old=snapshot {snapshot=BridgeSnapshot(computer:old.computer,sessions:[],nextCursor:nil)}
-        searchTask=Task {do {try await Task.sleep(for:.milliseconds(250))} catch {return};_=await refresh()}
+        searchTask=Task {do {try await Task.sleep(for:.milliseconds(250))} catch {return}
+            _=await refresh();let asked=searchEpoch
+            guard let connection,!searchQuery.trimmingCharacters(in:.whitespaces).isEmpty,let words=searchQuery.addingPercentEncoding(withAllowedCharacters:.alphanumerics) else {return}
+            let found=(try? await request(connection,"/api/search?query="+words)).flatMap {try? BridgeCodec.shared.hits(value:$0)} ?? []
+            if asked==searchEpoch {hits=found.filter {searchProvider=="All" || $0.provider==searchProvider.lowercased()}}
+        }
     }
     func moreChats() async {
         guard let connection,let cursor=snapshot?.nextCursor,!loadingMoreChats else {return}
@@ -414,7 +594,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
             let identity="initialResets:"+computer+":"+(account.accountBinding ?? account.provider+account.label)
             if UserDefaults.standard.bool(forKey:identity) {continue}
             if count>0 {
-                let content=UNMutableNotificationContent();content.title=account.label+" · saved resets";content.body="\(count) banked resets reported. Review them in Usage.";content.sound = .default;content.userInfo=["computer":computer,"session":"@usage","kind":"reset_available"]
+                let content=UNMutableNotificationContent();content.title=account.label+": saved resets";content.body="\(count) saved resets available. See Usage.";content.sound = .default;content.userInfo=["computer":computer,"session":"@usage","kind":"reset_available"]
                 do {try await center.add(UNNotificationRequest(identifier:identity,content:content,trigger:nil))} catch {continue}
             }
             UserDefaults.standard.set(true,forKey:identity)
@@ -424,6 +604,11 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
         guard let connection else {return};let attempt=epoch
         do {let text=try await request(connection,"/api/usage");let next=try BridgeCodec.shared.usage(value:text);if attempt==epoch {usage=next;await initialUsage(next)}}
         catch { }
+    }
+    func loadUsageHistory() async {
+        await refreshUsage()
+        guard let connection else {return};let attempt=epoch
+        if let next=try? BridgeCodec.shared.usageHistory(value:try await request(connection,"/api/usage/history")),attempt==epoch {usageHistory=next}
     }
     func loadDetails(_ key:String) async {
         guard let connection else {return};let attempt=epoch
@@ -442,10 +627,26 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
     }
     private func saveFiles() {if let data=try? JSONEncoder().encode(files) {try? ConnectionKeychain.save(String(data:data,encoding:.utf8),account:"files")}}
     func filesFor(_ key:String) -> [DraftFile] {files["\(selectedComputer ?? ""):\(key)"] ?? []}
-    func attach(_ url:URL) async {
-        guard let connection,let key=activeKey,let computer=selectedComputer else {return}
+    func attach(_ items:[PhotosPickerItem],to key:String) async {
+        let attempt=epoch
+        delivery="Preparing…"
+        for item in items {
+            let url=try? await item.loadTransferable(type:PickedMedia.self)?.url
+            guard attempt==epoch else {return}
+            delivery=nil
+            if let url {await attach([url],to:key);try? FileManager.default.removeItem(at:url.deletingLastPathComponent())}
+            else {delivery="Could not open one of these. It may still be downloading from iCloud."}
+        }
+    }
+    /// The chat is fixed when the files are picked, so moving to another chat cannot redirect them.
+    func attach(_ urls:[URL],to key:String) async {
+        let attempt=epoch
+        for url in urls where attempt==epoch {await attach(url,to:key)}
+    }
+    private func attach(_ url:URL,to key:String) async {
+        guard let connection,let computer=selectedComputer else {return}
         let scope=computer+":"+key;let attempt=epoch
-        guard files[scope,default:[]].count<10 else {return}
+        guard files[scope,default:[]].count<10 else {delivery="You can attach up to 10 files.";return}
         let access=url.startAccessingSecurityScopedResource();defer {if access {url.stopAccessingSecurityScopedResource()}}
         do {
             let file=try await Task.detached(priority:.utility) {
@@ -465,7 +666,6 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
         func update(_ status:String,_ progress:Double) {if let index=files[scope]?.firstIndex(where:{$0.id==file.id}) {files[scope]![index].status=status;files[scope]![index].progress=progress;if status != "uploading" {saveFiles()}}}
         func retained() throws {guard computers.contains(where:{$0.id==String(scope.split(separator:":")[0])}) else {throw URLError(.cancelled)}}
         update("uploading",file.progress)
-        func json(_ value:[String:Any]) throws -> String {String(data:try JSONSerialization.data(withJSONObject:value),encoding:.utf8)!}
         do {
             try retained()
             let digest=try await Task.detached(priority:.utility) {
@@ -518,11 +718,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
         let draft=draftFor(key)
         let text=draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && !attachments.isEmpty ? "Please review the attached files.":draft
         guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,text.count<=8000 else {return}
-        await submit(connection,key:key,path:"/api/sessions/\(key)/messages",body:BridgeCodec.shared.attachmentCommand(text:text,commandId:UUID().uuidString,attachments:attachments.map {$0.id}),clearDraft:true)
-    }
-    func answer(_ request:BridgeRequest,answers:[String:[String]]) async {
-        guard let connection, let key=activeKey, online, !sending else {return}
-        await submit(connection,key:key,path:"/api/sessions/\(key)/questions/\(request.id)/answer",body:BridgeCodec.shared.answer(answers:answers),clearDraft:false)
+        await submit(connection,key:key,path:"/api/sessions/\(key)/messages",body:BridgeCodec.shared.attachmentCommand(text:text,commandId:UUID().uuidString,attachments:attachments.map {$0.id},choice:choices[key]),clearDraft:true)
     }
     private func submit(_ connection:BridgeConnection,key:String,path:String,body:String,clearDraft:Bool) async {
         let attempt=epoch; sending=true; delivery="Submitting…"
@@ -556,7 +752,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;let link:Str
     nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse,withCompletionHandler completionHandler:@escaping @Sendable ()->Void) {
         let info=response.notification.request.content.userInfo
         let computer=info["computer"] as? String ?? "";let session=info["session"] as? String ?? "";let kind=info["kind"] as? String ?? ""
-        let key=session.isEmpty && (kind.hasPrefix("usage") || kind=="reset_available") ? "@usage":session
+        let key=session.isEmpty && (kind.hasPrefix("usage") || kind=="reset_available" || kind=="summary") ? "@usage":session
         let requestID=info["request"] as? String
         let choices=info["choices"] as? [String] ?? []
         let index=Int(response.actionIdentifier.replacingOccurrences(of:"choice-",with:""))

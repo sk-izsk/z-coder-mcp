@@ -1,0 +1,9 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@android:id/background" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:gravity="center_vertical" android:padding="16dp" android:background="@drawable/widget_background">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+        <ImageView android:id="@+id/widget_dot" android:layout_width="10dp" android:layout_height="10dp" android:layout_marginEnd="8dp" android:src="@drawable/widget_dot" android:contentDescription="@null" android:visibility="gone" />
+        <TextView android:id="@+id/widget_title" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:maxLines="1" android:ellipsize="end" android:text="@string/widget_empty" android:textColor="@color/widget_text" android:textSize="16sp" android:fontFamily="sans-serif-medium" />
+    </LinearLayout>
+    <TextView android:id="@+id/widget_detail" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:maxLines="1" android:ellipsize="end" android:textColor="@color/widget_text" android:textSize="14sp" android:visibility="gone" />
+    <TextView android:id="@+id/widget_usage" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:maxLines="3" android:textColor="@color/widget_note" android:textSize="14sp" />
+</LinearLayout>

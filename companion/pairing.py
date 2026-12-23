@@ -1,16 +1,15 @@
 """Single-use short-code enrollment, separate from persistent device trust.
 
-Local test transport is HTTP on a trusted LAN. Production requires TLS or a private
-VPN; short-code entropy is supplemented by expiry, global throttling and one use.
+Phones connect over TLS and learn the certificate from the QR. Short-code entropy is
+supplemented by expiry, global throttling and one use.
 """
 from contextlib import closing
 import hashlib
 import hmac
-import json
-import os
 from pathlib import Path
 import secrets
 import sqlite3
+import subprocess
 import threading
 import time
 
@@ -50,23 +49,33 @@ class PairingAuthority:
             db.execute('INSERT OR REPLACE INTO devices VALUES(?,?,?,?,?,0)',(device,str(name)[:100],hashlib.sha256(token.encode()).hexdigest(),now,now+90*86400));db.commit()
         return {'token':token,'expiresAt':now+90*86400,'deviceId':device}
     def verify(self,token,device):
-        with self.db() as db:row=db.execute('SELECT expires,revoked FROM devices WHERE id=? AND token=?',(device,hashlib.sha256(token.encode()).hexdigest())).fetchone()
-        return bool(row and not row[1] and row[0]>self.clock())
+        with self.db() as db:
+            row=db.execute('SELECT expires,revoked FROM devices WHERE id=? AND token=?',(device,hashlib.sha256(token.encode()).hexdigest())).fetchone()
+            now=self.clock();valid=bool(row and not row[1] and row[0]>now)
+            # A device in regular use never has to pair again; one unused for 90 days does.
+            if valid and row[0]<now+89*86400:db.execute('UPDATE devices SET expires=? WHERE id=? AND revoked=0',(now+90*86400,device));db.commit()
+        return valid
     def devices(self):
         with self.db() as db:return [{'id':r[0],'name':r[1],'createdAt':r[2],'expiresAt':r[3],'revoked':bool(r[4])} for r in db.execute('SELECT id,name,created,expires,revoked FROM devices')]
     def revoke(self,device):
         with self.lock,self.db() as db:db.execute('UPDATE devices SET revoked=1 WHERE id=?',(device,));db.commit()
 
 
+# macOS draws the code itself, so pairing needs no extra package.
+QR_SCRIPT="""ObjC.import('AppKit');ObjC.import('CoreImage');
+const data=$.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+const filter=$.CIFilter.filterWithName('CIQRCodeGenerator');filter.setValueForKey(data,'inputMessage');filter.setValueForKey('M','inputCorrectionLevel');
+const image=$.NSBitmapImageRep.alloc.initWithCIImage(filter.outputImage);const rows=[];
+for(let y=0;y<image.pixelsHigh;y++){let row='';for(let x=0;x<image.pixelsWide;x++)row+=image.colorAtXY(x,y).redComponent<0.5?'1':'0';rows.push(row)}
+rows.join(' ')"""
+
+
 def qr_svg(value):
-    # qrcode is optional for the bridge; manual code pairing always remains usable.
-    try:import qrcode
-    except ImportError:
-        import sys
-        from companion.paths import state_directory
-        vendor=state_directory()/'vendor'
-        if vendor.is_dir():sys.path.insert(0,str(vendor))
-        import qrcode
-    qr=qrcode.QRCode(border=4);qr.add_data(value);qr.make(fit=True);matrix=qr.get_matrix();size=len(matrix)
-    blocks=''.join(f'M{x} {y}h1v1h-1z' for y,row in enumerate(matrix) for x,cell in enumerate(row) if cell)
+    """None when this computer cannot draw one; the typed code always works."""
+    try:result=subprocess.run(['/usr/bin/osascript','-l','JavaScript','-e',QR_SCRIPT],input=value,capture_output=True,text=True,timeout=10)
+    except (OSError,subprocess.TimeoutExpired):return None
+    matrix=result.stdout.split()
+    if result.returncode or len(matrix)<21:return None
+    size=len(matrix)+6  # Readers need a quiet margin around the code.
+    blocks=''.join(f'M{x+3} {y+3}h1v1h-1z' for y,row in enumerate(matrix) for x,cell in enumerate(row) if cell=='1')
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}"><path fill="white" d="M0 0h{size}v{size}H0z"/><path fill="black" d="{blocks}"/></svg>'

@@ -6,6 +6,7 @@ HTTP handlers and the discovery worker cannot accidentally share transactions.
 from __future__ import annotations
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -16,7 +17,9 @@ import threading
 import time
 import uuid
 
-from prototype.questions import extract_questions
+from companion.events import stamp
+from companion.questions import extract_questions
+from companion.steps import extract
 
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 MAX_LINE = 4 * 1024 * 1024
@@ -47,6 +50,10 @@ def _text(parts):
                      and not p["text"].startswith("<system-reminder>"))
 
 
+# Codex records what it tells itself as if the user had written it.
+CODEX_OWN = ("# AGENTS.md instructions", "<environment_context>", "<skill>", "<turn_aborted>")
+
+
 def public_message(provider, row, session_id):
     if not isinstance(row, dict):
         return None
@@ -68,6 +75,8 @@ def public_message(provider, row, session_id):
     if peer:
         wrapped = re.search(r"<cross-session-message\b[^>]*>\s*([\s\S]*?)\s*</cross-session-message>", text)
         text = wrapped[1] if wrapped else text.removeprefix("Another Claude session sent a message:\n").split("\n\nThis came from another Claude session", 1)[0]
+    if provider == "codex" and role == "user" and text.startswith(CODEX_OWN):
+        return None
     if role not in ("user", "assistant") or not text.strip():
         return None
     timestamp = row.get("timestamp")
@@ -187,6 +196,14 @@ def discover(home: Path, metadata_cache=None):
     return list(results.values())
 
 
+PREFS = "COALESCE(p.pinned,0) AS pinned,COALESCE(p.muted,0) AS muted,COALESCE(p.title,'') AS custom_title"
+
+
+def renamed(row):
+    row = dict(row)
+    return {**row, "title": row["custom_title"] or row["title"]}
+
+
 class Catalog:
     def __init__(self, path, computer_id):
         self.path = str(path)
@@ -219,12 +236,20 @@ class Catalog:
             CREATE TABLE IF NOT EXISTS telemetry(
               provider TEXT NOT NULL, session TEXT NOT NULL, request TEXT NOT NULL, payload TEXT NOT NULL,
               PRIMARY KEY(provider,session,request));
+            CREATE INDEX IF NOT EXISTS telemetry_time ON telemetry(json_extract(payload,'$.observedAt'));
+            CREATE TABLE IF NOT EXISTS steps(
+              provider TEXT NOT NULL, session TEXT NOT NULL, id TEXT NOT NULL, after INTEGER NOT NULL, payload TEXT NOT NULL,
+              PRIMARY KEY(provider,session,id));
+            CREATE INDEX IF NOT EXISTS step_page ON steps(provider,session,after);
             CREATE TABLE IF NOT EXISTS visibility(
               device TEXT NOT NULL, provider TEXT NOT NULL, session TEXT NOT NULL, hidden INTEGER NOT NULL,
               PRIMARY KEY(device,provider,session));
             CREATE TABLE IF NOT EXISTS reads(
               device TEXT NOT NULL, provider TEXT NOT NULL, session TEXT NOT NULL, sequence INTEGER NOT NULL,
               PRIMARY KEY(device,provider,session));
+            CREATE TABLE IF NOT EXISTS chat_prefs(
+              provider TEXT NOT NULL, session TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0,
+              muted INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL DEFAULT '', PRIMARY KEY(provider,session));
             CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(text,content='messages',content_rowid='sequence');
             CREATE TRIGGER IF NOT EXISTS message_search_insert AFTER INSERT ON messages BEGIN
               INSERT INTO message_search(rowid,text) VALUES(new.sequence,new.text);
@@ -234,6 +259,8 @@ class Catalog:
             END;
             CREATE VIRTUAL TABLE IF NOT EXISTS session_search USING fts5(text);
             """)
+            # Imported before these were recognized.
+            db.execute("DELETE FROM messages WHERE provider='codex' AND role='user' AND (" + " OR ".join(["text GLOB ?"] * len(CODEX_OWN)) + ")", [start + "*" for start in CODEX_OWN])
             db.commit()
         os.chmod(self.path, 0o600)
 
@@ -242,6 +269,12 @@ class Catalog:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         return closing(db)
+
+    def seed(self, provider, sid, cwd, title, preview):
+        """List a chat that was just started, before its provider has written a transcript."""
+        with self.lock, self.db() as db:
+            db.execute("INSERT OR IGNORE INTO sessions(provider,id,path,cwd,title,preview,updated) VALUES(?,?,'',?,?,?,?)", (provider, sid, cwd, title, preview[:300], time.time()))
+            db.commit()
 
     def ingest(self, source: Source):
         """Import one bounded chunk; unfinished rows are retried without advancing."""
@@ -280,7 +313,7 @@ class Catalog:
                 damaged = bool(old["damaged"]) if old and not reset else False
                 offset, line_number = (0, 0) if old is None or reset else (old["offset"], old["line"])
                 if reset:
-                    for table in ("messages", "questions", "telemetry"):
+                    for table in ("messages", "questions", "telemetry", "steps"):
                         db.execute(f"DELETE FROM {table} WHERE provider=? AND session=?", (source.provider, source.session_id))
                 handle.seek(offset)
                 imported = 0
@@ -315,6 +348,7 @@ class Catalog:
                         imported += 1
                     self._metadata(db, source, row, line_number)
                     self._questions(db, source, row)
+                    self._steps(db, source, row)
                     line_number += 1; offset = handle.tell()
                 handle.seek(0)
                 new_prefix = hashlib.sha256(handle.read(min(1024, offset))).hexdigest()
@@ -331,8 +365,9 @@ class Catalog:
             payload = row.get("payload", {})
             if not isinstance(payload, dict):
                 return
-            if row.get("type")=="event_msg" and payload.get("type") in ("task_started","task_complete","turn_aborted"):
-                activity={"state":"working" if payload["type"]=="task_started" else "idle","observedAt":row.get("timestamp")}
+            if row.get("type")=="event_msg" and payload.get("type") in ("task_started","task_complete","turn_aborted","error"):
+                activity={"state":"working" if payload["type"]=="task_started" else "idle","observedAt":row.get("timestamp"),
+                    "outcome":"failed" if payload.get("error") else {"task_complete":"done","error":"failed"}.get(payload["type"])}
                 db.execute("INSERT INTO telemetry VALUES(?,?,?,?) ON CONFLICT(provider,session,request) DO UPDATE SET payload=excluded.payload",(source.provider,source.session_id,"activity",json.dumps(activity)))
             if row.get("type") == "turn_context" and payload.get("model"):
                 db.execute("UPDATE sessions SET model=? WHERE provider=? AND id=?", (str(payload["model"]), source.provider, source.session_id))
@@ -340,10 +375,15 @@ class Catalog:
                 value = {"kind": "codex_cumulative", "info": payload["info"], "observedAt": row.get("timestamp"), "source": "provider_transcript"}
                 db.execute("INSERT INTO telemetry VALUES(?,?,?,?) ON CONFLICT(provider,session,request) DO UPDATE SET payload=excluded.payload",
                            (source.provider, source.session_id, "latest", json.dumps(value)))
+                self._codex_day(db, source, payload["info"], row.get("timestamp"))
         else:
             msg = row.get("message", {})
             if row.get("sessionId") != source.session_id or row.get("type") != "assistant" or not isinstance(msg, dict):
                 return
+            # Only a finished turn or a provider error ends work; tool steps in between do not.
+            outcome = "failed" if row.get("isApiErrorMessage") else "done" if msg.get("stop_reason") == "end_turn" else None
+            db.execute("INSERT INTO telemetry VALUES(?,?,?,?) ON CONFLICT(provider,session,request) DO UPDATE SET payload=excluded.payload",
+                       (source.provider, source.session_id, "activity", json.dumps({"state": "unknown", "outcome": outcome, "observedAt": row.get("timestamp")})))
             model = msg.get("model")
             if isinstance(model, str) and not model.startswith("<"):
                 db.execute("UPDATE sessions SET model=? WHERE provider=? AND id=?", (model, source.provider, source.session_id))
@@ -351,6 +391,28 @@ class Catalog:
                 value = {"kind": "claude_request", "usage": msg["usage"], "model": model, "observedAt": row.get("timestamp"), "source": "provider_transcript"}
                 db.execute("INSERT INTO telemetry VALUES(?,?,?,?) ON CONFLICT(provider,session,request) DO UPDATE SET payload=excluded.payload",
                            (source.provider, source.session_id, msg["id"], json.dumps(value)))
+
+    def _codex_day(self, db, source, info, observed):
+        """Codex reports running totals, so each day keeps where it started and where it ended."""
+        total, last = ((info.get(name) or {}).get("total_tokens") for name in ("total_token_usage", "last_token_usage"))
+        if not isinstance(total, int) or not stamp(observed):
+            return
+        key = (source.provider, source.session_id, "day:" + datetime.fromtimestamp(stamp(observed)).date().isoformat())
+        old = db.execute("SELECT payload FROM telemetry WHERE provider=? AND session=? AND request=?", key).fetchone()
+        start = json.loads(old[0])["start"] if old else max(0, total - (last if isinstance(last, int) else total))
+        model = db.execute("SELECT model FROM sessions WHERE provider=? AND id=?", key[:2]).fetchone()[0]
+        db.execute("INSERT OR REPLACE INTO telemetry VALUES(?,?,?,?)", (*key, json.dumps({"start": start, "end": total, "model": model, "observedAt": observed})))
+
+    def _steps(self, db, source, row):
+        new, results = extract(source.provider, row, source.session_id)
+        key = (source.provider, source.session_id)
+        if new:
+            after = db.execute("SELECT COALESCE(MAX(sequence),0) FROM messages WHERE provider=? AND session=?", key).fetchone()[0]
+            db.executemany("INSERT OR IGNORE INTO steps VALUES(?,?,?,?,?)", [(*key, step["id"], after, json.dumps(step)) for step in new])
+        for result in results:
+            row = db.execute("SELECT payload FROM steps WHERE provider=? AND session=? AND id=?", (*key, result["id"])).fetchone()
+            if row:
+                db.execute("UPDATE steps SET payload=? WHERE provider=? AND session=? AND id=?", (json.dumps({**json.loads(row[0]), **result}), *key, result["id"]))
 
     def _questions(self, db, source, row):
         rows = _question_rows(source.provider, row, source.session_id)
@@ -368,8 +430,30 @@ class Catalog:
 
     def session(self, provider, sid):
         with self.db() as db:
-            row = db.execute("SELECT * FROM sessions WHERE provider=? AND id=?", (provider, sid)).fetchone()
-            return dict(row) if row else None
+            row = db.execute("SELECT s.*," + PREFS + " FROM sessions s LEFT JOIN chat_prefs p ON p.provider=s.provider AND p.session=s.id WHERE s.provider=? AND s.id=?", (provider, sid)).fetchone()
+            return renamed(row) if row else None
+
+    def prefs(self, provider, sid, changes):
+        """Pin, mute and rename are shared by all of the user's devices. An empty title restores the original."""
+        if not isinstance(changes, dict) or not changes or set(changes) - {"pinned", "muted", "title"}:
+            raise ValueError("Choose what to change.")
+        if any(not isinstance(changes[k], bool) for k in changes if k != "title") or not isinstance(changes.get("title", ""), str) or len(changes.get("title", "")) > 120:
+            raise ValueError("Use a name of up to 120 characters.")
+        with self.lock, self.db() as db:
+            db.execute("INSERT OR IGNORE INTO chat_prefs(provider,session) VALUES(?,?)", (provider, sid))
+            for name, value in changes.items():
+                db.execute(f"UPDATE chat_prefs SET {name}=? WHERE provider=? AND session=?", (" ".join(value.split()) if name == "title" else int(value), provider, sid))
+            db.commit()
+
+    def muted(self):
+        with self.db() as db:
+            return {r[0] for r in db.execute("SELECT provider||':'||session FROM chat_prefs WHERE muted=1")}
+
+    def around(self, provider, sid, sequence, limit=50):
+        """The page cursor that puts this message in the middle."""
+        with self.db() as db:
+            row = db.execute("SELECT sequence FROM messages WHERE provider=? AND session=? AND sequence>? ORDER BY sequence LIMIT 1 OFFSET ?", (provider, sid, sequence, limit // 2)).fetchone()
+        return row[0] if row else None
 
     def page(self, provider, sid, before=None, limit=50):
         if not 1 <= limit <= 200 or (before is not None and (not isinstance(before, int) or before < 0)):
@@ -388,6 +472,9 @@ class Catalog:
             more=len(candidates)>len(rows)
             messages = [{"id": f"{r['provider']}:{r['session']}:{r['sequence']}", "role": r["role"], "text": r["text"],
                          "timestamp": r["timestamp"], "sequence": r["sequence"]} for r in reversed(rows)]
+            # Work done before the first message belongs to the page that has no earlier one.
+            first, last = (messages[0]["sequence"] if more else 0, messages[-1]["sequence"] if before is not None else 2 ** 62) if messages else (0, 2 ** 62)
+            steps = [{**json.loads(r[1]), "after": r[0]} for r in db.execute("SELECT after,payload FROM steps WHERE provider=? AND session=? AND after BETWEEN ? AND ? ORDER BY rowid DESC LIMIT 300", (provider, sid, first, last))][::-1]
             questions = [json.loads(r[0]) for r in db.execute("SELECT payload FROM questions WHERE provider=? AND session=?", (provider, sid))]
             state = db.execute("SELECT so.offset,so.damaged,s.path FROM sources so JOIN sessions s ON s.provider=so.provider AND s.id=so.id WHERE so.provider=? AND so.id=?", (provider, sid)).fetchone()
             try:
@@ -399,36 +486,58 @@ class Catalog:
             activity=json.loads(activity_row[0]) if activity_row else {}
             from companion.events import stamp
             activity_stamp=stamp(activity.get("observedAt"))
-            activity_state=activity.get("state","unknown") if activity_stamp and abs(time.time()-activity_stamp)<120 else "unknown"
-            return {"messages": messages, "questions": questions, "activity":activity_state,"partial": partial, "truncated": more,
+            activity_state="unknown"
+            if activity_stamp:
+                # A long command writes nothing for minutes, so trust a started turn for a while,
+                # and for as long as the transcript keeps growing.
+                try:growing=time.time()-Path(state["path"]).stat().st_mtime<120
+                except (OSError,TypeError):growing=False
+                if abs(time.time()-activity_stamp)<900 or growing:activity_state=activity.get("state","unknown")
+            return {"messages": messages, "steps": steps, "questions": questions, "activity":activity_state,"outcome":activity.get("outcome"),"outcomeAt":activity.get("observedAt"),"partial": partial, "truncated": more,
                     "streamId": f"{provider}:{sid}:{generation[0]}" if generation else None,
                     "nextBefore": messages[0]["sequence"] if more and messages else None}
 
-    def list(self, query="", provider=None, before=None, limit=50, device="default", include_hidden=False):
+    def list(self, query="", provider=None, before=None, limit=50, device="default", include_hidden=False, only=None):
         if provider not in (None, "claude", "codex") or not 1 <= limit <= 200:
             raise ValueError("Invalid conversation query")
         conditions = []; values = []
+        if only:
+            conditions.append("s.provider=? AND s.id=?"); values += only; include_hidden = True
         if provider:
             conditions.append("s.provider=?"); values.append(provider)
         if not include_hidden:
             conditions.append("NOT EXISTS(SELECT 1 FROM visibility v WHERE v.device=? AND v.provider=s.provider AND v.session=s.id AND v.hidden=1)"); values.append(device)
         terms = query.casefold().split()[:12]
-        if terms and all(any(c.isalnum() for c in word) for word in terms):
-            conditions.append("s.rowid IN (SELECT rowid FROM session_search WHERE session_search MATCH ?)")
-            values.append(" AND ".join('"' + word.replace('"', '""') + '"*' for word in terms))
-        for word in query.casefold().split()[:12]:
-            conditions.append("LOWER(s.title||' '||s.cwd||' '||s.preview) LIKE ? ESCAPE '\\'")
-            values.append("%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+        if terms:
+            # Match what the provider recorded, or the name the user gave the chat.
+            likes = ["%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for word in terms]
+            recorded = ["LOWER(s.title||' '||s.cwd||' '||s.preview) LIKE ? ESCAPE '\\'"] * len(terms)
+            if all(any(c.isalnum() for c in word) for word in terms):
+                recorded.insert(0, "s.rowid IN (SELECT rowid FROM session_search WHERE session_search MATCH ?)")
+                values.append(" AND ".join('"' + word.replace('"', '""') + '"*' for word in terms))
+            conditions.append("((" + " AND ".join(recorded) + ") OR (" + " AND ".join(["LOWER(p.title||' '||s.cwd) LIKE ? ESCAPE '\\'"] * len(terms)) + "))")
+            values += likes + likes
         if before:
-            conditions.append("(s.updated<? OR (s.updated=? AND s.provider||':'||s.id<?))"); values += [before[0], before[0], before[1]]
+            conditions.append("(COALESCE(p.pinned,0),s.updated,s.provider||':'||s.id)<(?,?,?)"); values += before
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
         with self.db() as db:
             rows = db.execute("SELECT s.*,COALESCE((SELECT MAX(sequence) FROM messages m WHERE m.provider=s.provider AND m.session=s.id),0) AS latest_sequence,"
-                "COALESCE((SELECT sequence FROM reads r WHERE r.device=? AND r.provider=s.provider AND r.session=s.id),0) AS read_sequence FROM sessions s" +
-                where + " ORDER BY s.updated DESC,s.provider||':'||s.id DESC LIMIT ?", [device, *values, limit + 1]).fetchall()
-            result = [dict(r) for r in rows[:limit]]
-            cursor = [result[-1]["updated"], result[-1]["provider"] + ":" + result[-1]["id"]] if len(rows) > limit else None
+                "COALESCE((SELECT sequence FROM reads r WHERE r.device=? AND r.provider=s.provider AND r.session=s.id),0) AS read_sequence," + PREFS + " FROM sessions s LEFT JOIN chat_prefs p ON p.provider=s.provider AND p.session=s.id" +
+                where + " ORDER BY COALESCE(p.pinned,0) DESC,s.updated DESC,s.provider||':'||s.id DESC LIMIT ?", [device, *values, limit + 1]).fetchall()
+            result = [renamed(r) for r in rows[:limit]]
+            cursor = [result[-1]["pinned"], result[-1]["updated"], result[-1]["provider"] + ":" + result[-1]["id"]] if len(rows) > limit else None
             return result, cursor
+
+    def open_questions(self, since):
+        """Unanswered Claude questions in chats used since then."""
+        with self.db() as db:
+            rows = db.execute("SELECT q.session,q.payload FROM questions q JOIN sessions s ON s.provider=q.provider AND s.id=q.session WHERE q.provider='claude' AND s.updated>?", (since,)).fetchall()
+        return [(r[0], json.loads(r[1])) for r in rows]
+
+    def has_read(self, device, provider, sid, sequence):
+        with self.db() as db:
+            row = db.execute("SELECT sequence FROM reads WHERE device=? AND provider=? AND session=?", (device, provider, sid)).fetchone()
+        return bool(row and row[0] >= sequence)
 
     def visibility(self, device, provider, sid, hidden):
         with self.db() as db:
@@ -457,7 +566,27 @@ class Catalog:
 
     def telemetry(self, provider, sid):
         with self.db() as db:
-            return [json.loads(r[0]) for r in db.execute("SELECT payload FROM telemetry WHERE provider=? AND session=? AND request != 'activity'", (provider, sid))]
+            return [json.loads(r[0]) for r in db.execute("SELECT payload FROM telemetry WHERE provider=? AND session=? AND request != 'activity' AND request NOT LIKE 'day:%'", (provider, sid))]
+
+    def token_records(self, since):
+        """(provider, folder, request, payload) of every token report since a UTC timestamp."""
+        with self.db() as db:
+            return [(r[0], r[1], r[2], json.loads(r[3])) for r in db.execute("SELECT t.provider,s.cwd,t.request,t.payload FROM telemetry t JOIN sessions s ON s.provider=t.provider AND s.id=t.session "
+                "WHERE json_extract(t.payload,'$.observedAt')>=? AND t.request NOT IN ('activity','latest')", (since,))]
+
+    def search(self, query, device="default", limit=50):
+        """Messages from every visible chat, newest first."""
+        words = query.split()[:12]
+        if not words or len(query) > 500 or not any(c.isalnum() for c in query):
+            raise ValueError("Enter a word to search for.")
+        expression = " AND ".join('"' + word.replace('"', '""') + '"*' for word in words)
+        # CROSS JOIN keeps the text index in front. It then reads matches newest first and stops at the limit.
+        with self.db() as db:
+            rows = db.execute("SELECT m.sequence,m.role,m.timestamp,s.provider,s.id,s.title,s.cwd,s.updated," + PREFS + ",snippet(message_search,0,'','','…',28) AS snippet FROM message_search f "
+                "CROSS JOIN messages m ON m.sequence=f.rowid JOIN sessions s ON s.provider=m.provider AND s.id=m.session LEFT JOIN chat_prefs p ON p.provider=s.provider AND p.session=s.id "
+                "WHERE message_search MATCH ? AND NOT EXISTS(SELECT 1 FROM visibility v WHERE v.device=? AND v.provider=s.provider AND v.session=s.id AND v.hidden=1) ORDER BY f.rowid DESC LIMIT ?", (expression, device, limit)).fetchall()
+        return [{"sessionKey": r["provider"] + ":" + r["id"], "provider": r["provider"], "title": renamed(r)["title"], "project": Path(r["cwd"]).name, "sequence": r["sequence"],
+                 "role": r["role"], "timestamp": r["timestamp"], "snippet": r["snippet"]} for r in rows]
 
     def search_messages(self, provider, sid, query, limit=50):
         words = query.split()[:12]
@@ -465,5 +594,5 @@ class Catalog:
             raise ValueError("Enter a bounded history search.")
         expression = " AND ".join('"' + word.replace('"', '""') + '"*' for word in words)
         with self.db() as db:
-            rows = db.execute("SELECT m.* FROM message_search f JOIN messages m ON m.sequence=f.rowid WHERE message_search MATCH ? AND m.provider=? AND m.session=? ORDER BY m.sequence DESC LIMIT ?", (expression, provider, sid, limit)).fetchall()
+            rows = db.execute("SELECT m.* FROM message_search f CROSS JOIN messages m ON m.sequence=f.rowid WHERE message_search MATCH ? AND m.provider=? AND m.session=? ORDER BY f.rowid DESC LIMIT ?", (expression, provider, sid, limit)).fetchall()
             return [{"id": f"{provider}:{sid}:{r['sequence']}", "sequence": r["sequence"], "role": r["role"], "text": r["text"], "timestamp": r["timestamp"]} for r in rows]

@@ -1,6 +1,5 @@
 """Start/stop the local mobile-test bridge and prepare private device setup files."""
 import argparse
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -10,8 +9,6 @@ import subprocess
 import sys
 import time
 import urllib.request
-import struct
-import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
 from companion.paths import state_directory
@@ -35,7 +32,7 @@ def stop():
         subprocess.run(["launchctl","bootout",f"gui/{os.getuid()}/com.izsk.zcoder.companion"],capture_output=True)
         record.unlink(missing_ok=True);return
     command = subprocess.run(["/bin/ps", "-p", str(saved["pid"]), "-o", "command="], capture_output=True, text=True).stdout
-    if "prototype.server" in command and str(DIRECTORY) in command:
+    if ("companion.server" in command or "prototype.server" in command) and str(DIRECTORY) in command:
         os.kill(saved["pid"], signal.SIGTERM)
         for _ in range(30):
             try:
@@ -46,16 +43,14 @@ def stop():
     record.unlink(missing_ok=True)
 
 
-def start(address, port, enable_discovery=True, protect=(), computer_name=None, vpn_address=None):
+def start(address, port, enable_discovery=True, protect=(), computer_name=None):
     MOBILE.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if address is None:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
-            route.connect(("192.0.2.1", 9))  # Route selection only; no datagram is sent.
-            address = route.getsockname()[0]
-    if not ipaddress.ip_address(address).is_private:
+    from companion.health import addresses, reachable
+    address = address or next(iter(addresses()), "127.0.0.1")
+    if not reachable(address):
         raise ValueError("A private LAN address is required.")
     config_path = DIRECTORY / "config.json"
-    from prototype.server import load_config
+    from companion.app import load_config
     was_new=not config_path.exists()
     config=load_config(DIRECTORY)
     if was_new:config["computer"]["name"]=socket.gethostname().split(".")[0]
@@ -81,13 +76,12 @@ def start(address, port, enable_discovery=True, protect=(), computer_name=None, 
     managed=(Path.home()/"Library/LaunchAgents/com.izsk.zcoder.companion.plist").exists()
     if managed:
         from companion.desktop_agent import install
-        install(address,port,vpn_address)
+        install(port)
         process=None
     else:
         stop()
     with (MOBILE / "bridge.log").open("ab") as log:
-        command=[sys.executable,"-u","-m","prototype.server","--directory",str(DIRECTORY),"--port",str(port),"--lan-address",address]
-        if vpn_address:command.extend(["--vpn-address",vpn_address])
+        command=[sys.executable,"-u","-m","companion.server","--directory",str(DIRECTORY),"--port",str(port),"--lan"]
         if not managed: process = subprocess.Popen(command, cwd=ROOT,
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     if not managed: private_file(MOBILE / "service.json", json.dumps({"pid": process.pid, "address": address, "port": port}))
@@ -103,27 +97,13 @@ def start(address, port, enable_discovery=True, protect=(), computer_name=None, 
             time.sleep(0.1)
     else:
         raise RuntimeError("The bridge did not become ready.")
-    link = f"http://{address}:{port}/#key={config['token']}"
-    setup = f"http://{address}:{port}/mobile#key={config['token']}"
+    from companion.tls import identity
+    link = f"https://{address}:{port + 1}/#key={config['token']}&fp={identity(DIRECTORY)[2]}"
+    setup = f"http://127.0.0.1:{port}/mobile#key={config['token']}"
     private_file(MOBILE / "connection.txt", link)
     private_file(MOBILE / "setup-url.txt", setup)
-    # Reuse the private encoder installed for the earlier browser prototype, when present.
-    sys.path.insert(0, str(DIRECTORY / "vendor"))
-    try:
-        import qrcode
-        qr = qrcode.QRCode(border=4)
-        qr.add_data(setup); qr.make(fit=True)
-        matrix = qr.get_matrix(); scale = 8; size = len(matrix) * scale
-        pixels = b"".join((b"\x00" + b"".join((b"\x00" if cell else b"\xff") * scale for cell in row)) * scale for row in matrix)
-        def chunk(kind, data):
-            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-        encoded = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", size, size, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b"")
-        qr_path = MOBILE / "setup-qr.png"
-        qr_path.write_bytes(encoded); os.chmod(qr_path, 0o600)
-    except ImportError:
-        print("QR encoder unavailable; use the private setup-url.txt file.")
-    print(f"Mobile bridge ready on {address}:{port}; {len(config['sessions'])} enrolled chats.")
-    print("Private setup link and QR: reports/mobile/. No connection key is printed or logged.")
+    print(f"Mobile bridge ready on {address}:{port + 1}; {len(config['sessions'])} enrolled chats.")
+    print("Pair a device with: make pair. The private link is in reports/mobile/; no key is printed.")
 
 
 def main():
@@ -131,7 +111,6 @@ def main():
     parser.add_argument("action", choices=("start", "stop"), default="start", nargs="?")
     parser.add_argument("--address")
     parser.add_argument("--name",help="Display name of this computer")
-    parser.add_argument("--vpn-address",help="Optional Tailscale IPv4 address")
     parser.add_argument("--port", type=int, default=47931)
     parser.add_argument("--discover", action=argparse.BooleanOptionalAction, default=True, help="Read-only discovery of all locally available provider conversations")
     parser.add_argument("--protect", action="append", default=[], help="Project path to exclude from remote interaction (history remains readable)")
@@ -139,7 +118,7 @@ def main():
     if args.action == "stop":
         stop()
     else:
-        start(args.address, args.port, args.discover, args.protect,args.name,args.vpn_address)
+        start(args.address, args.port, args.discover, args.protect,args.name)
 
 
 if __name__ == "__main__":

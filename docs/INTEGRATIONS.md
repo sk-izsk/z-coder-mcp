@@ -19,3 +19,11 @@ Images, video and other files are streamed in 256 KiB chunks, checked by SHA-256
 Codex activity uses recent task-start/task-complete signals, and Claude uses scoped lifecycle hooks. Missing/stale activity becomes unknown rather than a fake typing indicator. Usage/context counters retain unknown values; supported Claude API-equivalent estimates use request-specific models, versioned rates and cache-TTL ranges, separately from subscription billing. Codex uses the read-only account/usage RPC with the exact original thread ID when the provider exposes a thread estimate; account-wide totals are never substituted. Current test/current threads returned no estimate, so they correctly show unavailable. Model/tier guesses are not used as a fallback.
 
 The known Z-Tube workspace remains readable and rejects remote interaction. No test in this release sends to it.
+
+## Chats a phone starts
+
+These chats run in the background on the Mac. The desktop apps cannot continue a chat while it runs there, so finished chats are let go within about a minute while someone is using the Mac. Sending from the phone picks the same conversation up again. While nobody is at the Mac they stay ready, which makes the next reply faster.
+
+Codex chats share one process, so they are let go together, once none of them is working. Anything Codex left running in the background ends with it. If the Codex app has a chat open, a message from the phone goes to that app's queue instead.
+
+The model and effort can be changed for these chats only. A chat opened in a desktop app keeps the model chosen there.

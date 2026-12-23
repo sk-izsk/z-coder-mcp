@@ -1,5 +1,5 @@
 """Optional SessionWatcher MCP + direct Codex usage collection, independent of chats."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -52,6 +52,32 @@ def sessionwatcher_snapshot(home, timeout=10):
         process.stdin.close(); process.stdout.close()
 
 
+def forecast(window, now):
+    """Straight-line pace over the window so far. Early or tiny readings say nothing useful."""
+    try:
+        used, length = float(window["usedPercent"]), float(window["windowSeconds"])
+        left = (datetime.fromisoformat(window["resetsAt"].replace("Z", "+00:00")) - now).total_seconds()
+    except (KeyError, TypeError, ValueError, AttributeError): return {}
+    elapsed = length - left
+    if left <= 0 or used < 5 or elapsed < length * .05: return {}
+    if used >= 100: return {"pace": "used_up"}
+    until = (100 - used) / (used / elapsed)
+    return {"pace": "runs_out", "runsOutAt": (now + timedelta(seconds=until)).isoformat()} if until < left else {"pace": "lasts"}
+
+
+def suggestion(accounts):
+    """Names the provider with room when the other one is nearly used up."""
+    room = {}
+    for account in accounts:
+        left = [w["remainingPercent"] for w in account.get("windows", []) if isinstance(w.get("remainingPercent"), (int, float))]
+        if left and not account.get("stale"): room[account["provider"]] = max(min(left), room.get(account["provider"], 0))
+    if set(room) != {"claude", "codex"}: return None
+    low, high = sorted(room, key=room.get)
+    if room[low] > 20 or room[high] < 40: return None
+    name = {"claude": "Claude", "codex": "Codex"}
+    return f"{name[low]} has {room[low]:.0f}% left. {name[high]} has more room, with {room[high]:.0f}% left."
+
+
 def load_usage(path):
     try:
         data = json.loads(Path(path).read_text())
@@ -66,6 +92,9 @@ def load_usage(path):
             account["stale"] = bool(account.get("stale")) or age > 300 or age < -60
         except (ValueError, TypeError):
             account["stale"] = True
+        if not account["stale"]:
+            for window in account.get("windows", []): window.update(forecast(window, now))
+    data["suggestion"] = suggestion(data.get("accounts", []))
     data["stale"] = any(a.get("stale") for a in data.get("accounts", [])) or not data.get("accounts")
     return data
 

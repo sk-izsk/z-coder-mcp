@@ -1,4 +1,25 @@
-# Native validation — 0.3.1 (5)
+# Native validation
+
+## 0.4.0 (6), December 22, 2026
+
+| Check | Result |
+| --- | --- |
+| Python tests | 156 passed |
+| Shared Kotlin tests, including the pinned certificate | Passed |
+| Android debug build; release build signed with a throwaway key | Passed; the release signature verifies and plain HTTP is off |
+| iOS simulator build | Passed |
+| iPad UI tests: keyboard shortcuts, pairing and usage, compact chat layout | Passed against demo data |
+| iPad: right certificate connects, wrong one is refused | Seen on screen |
+| iPad: portrait, landscape, dark mode, large text | Seen on screen |
+| iPad: two photos from the gallery, 5.6 MB | Reached the Mac complete, and Retry works |
+| Search across 100,000 messages | 4 to 7 ms; about 500 ms before |
+| Android on a phone or emulator, including widget, tile, camera and update button | Not tested, only built |
+| Camera on a real iPad | Not tested; the simulator has none |
+| Phone alerts through Firebase, Tailscale, a second Mac | Not tested; they need your accounts and devices |
+
+The iPad checks used demo chats on a test companion, never real conversations.
+
+## 0.3.1 (5)
 
 December 12, 2026, America/Toronto. This records a device-test release, not completion of all production/deployment milestones.
 

@@ -6,7 +6,8 @@ import threading
 import unittest
 
 from http.server import ThreadingHTTPServer
-from prototype.server import App, handler, load_config, read_messages
+from companion.app import App, load_config, read_messages
+from companion.server import handler
 
 
 class MobileBridgeTests(unittest.TestCase):
@@ -86,6 +87,24 @@ class MobileBridgeTests(unittest.TestCase):
 
 class AttachmentReceiptMigrationTests(unittest.TestCase):
     setUp=MobileBridgeTests.setUp
+    def test_a_photo_uploads_however_the_phone_writes_it(self):
+        import base64,hashlib,uuid
+        app=App(self.config,self.root);identifier=str(uuid.uuid4()).upper();data=b'\xff'*(256*1024) # iPads write IDs in capitals
+        server=ThreadingHTTPServer(('127.0.0.1',0),handler(app,set()));threading.Thread(target=server.serve_forever,daemon=True).start()
+        def post(path,body):
+            client=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=5)
+            # Both phones write / as \\/, and this data is nothing but /.
+            client.request('POST',f'/api/sessions/codex:{self.sid}/attachments{path}',json.dumps(body).replace('/','\\/'),{'Authorization':'Bearer '+self.config['token'],'Content-Type':'application/json'})
+            response=client.getresponse();result=response.status,json.loads(response.read());client.close();return result
+        try:
+            self.assertEqual(post('',{'id':identifier,'name':'photo.jpg','size':len(data),'sha256':hashlib.sha256(data).hexdigest()})[0],200)
+            status,result=post(f'/{identifier}/chunk',{'offset':0,'data':base64.b64encode(data).decode()})
+            self.assertEqual((status,result.get('offset')),(200,len(data)))
+            self.assertEqual(post(f'/{identifier}/finish',{})[1]['status'],'ready')
+            self.assertIn('photo.jpg',app.attachments.references('codex:'+self.sid,[identifier])[0])
+            self.assertEqual(post(f'/{identifier}/remove',{})[0],200)
+        finally:server.shutdown();server.server_close()
+
     def test_upload_receipt_identity_survives_private_state_directory_migration(self):
         import hashlib,shutil,uuid
         from unittest.mock import patch
@@ -93,7 +112,7 @@ class AttachmentReceiptMigrationTests(unittest.TestCase):
         app.attachments.create(identifier,key,'fixture.txt',len(data),hashlib.sha256(data).hexdigest())
         app.attachments.chunk(identifier,key,0,data);app.attachments.finish(identifier,key)
         command={'text':'Read this fixture','commandId':str(uuid.uuid4()),'attachments':[identifier]}
-        with patch('prototype.server.execute',return_value={'status':'queued'}) as dispatch:
+        with patch('companion.app.execute',return_value={'status':'queued'}) as dispatch:
             self.assertEqual(app.send(key,command)['status'],'queued')
             with tempfile.TemporaryDirectory() as moved:
                 shutil.copytree(self.root,moved,dirs_exist_ok=True)

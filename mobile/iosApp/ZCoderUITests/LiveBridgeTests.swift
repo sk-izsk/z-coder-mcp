@@ -3,6 +3,24 @@ import XCTest
 /// Opt-in integration test. Requires the local bridge and the two enrolled desktop TEST chats.
 /// Open the private connection link in this simulator before running. Never target a work chat.
 final class LiveBridgeTests: XCTestCase {
+    /// Tabs are found by their icon, because the invisible shortcut buttons share their names.
+    @MainActor private func tab(_ icon:String,in app:XCUIApplication) {app.buttons[icon].firstMatch.tap()}
+
+    @MainActor func testKeyboardShortcuts() throws {
+        continueAfterFailure=false
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let environment=ProcessInfo.processInfo.environment
+        let link=try XCTUnwrap(environment["ZCODER_TEST_LINK"] ?? environment["TEST_RUNNER_ZCODER_TEST_LINK"])
+        let app=XCUIApplication();app.launchEnvironment["ZCODER_UI_TEST_CONNECTION"]=link
+        app.terminate();app.launch()
+        XCTAssertTrue(app.staticTexts["Where to ask you"].waitForExistence(timeout:25))
+        app.typeKey("4",modifierFlags:.command);XCTAssertTrue(app.buttons["addComputer"].waitForExistence(timeout:5))
+        app.typeKey("3",modifierFlags:.command);XCTAssertTrue(app.navigationBars["Usage"].waitForExistence(timeout:5))
+        app.typeKey("2",modifierFlags:.command);let search=app.searchFields.firstMatch;XCTAssertTrue(search.waitForExistence(timeout:5))
+        app.typeKey("f",modifierFlags:.command);app.typeText("zq");XCTAssertEqual(search.value as? String,"zq")
+        app.typeKey("1",modifierFlags:.command);XCTAssertTrue(app.staticTexts["Where to ask you"].waitForExistence(timeout:5))
+    }
+
     @MainActor func testLatestMessagesOnOpening() throws {
         continueAfterFailure=false
         let environment=ProcessInfo.processInfo.environment
@@ -46,8 +64,9 @@ final class LiveBridgeTests: XCTestCase {
         let link=try XCTUnwrap(environment["ZCODER_TEST_LINK"] ?? environment["TEST_RUNNER_ZCODER_TEST_LINK"])
         let app=XCUIApplication();app.launchEnvironment["ZCODER_UI_TEST_CONNECTION"]=link
         app.terminate();app.launch()
-        let computer=app.descendants(matching:.any).matching(identifier:"connectedComputer").firstMatch
-        XCTAssertTrue(computer.waitForExistence(timeout:25))
+        XCTAssertTrue(app.staticTexts["Where to ask you"].waitForExistence(timeout:25))
+        tab("desktopcomputer",in:app)
+        XCTAssertTrue(app.descendants(matching:.any).matching(identifier:"connectedComputer").firstMatch.waitForExistence(timeout:10))
         app.buttons["addComputer"].tap()
         let toggle=app.switches["Use connection code"]
         XCTAssertTrue(toggle.waitForExistence(timeout:5));toggle.tap()
@@ -55,8 +74,8 @@ final class LiveBridgeTests: XCTestCase {
         XCTAssertTrue(app.textFields["pairCode"].exists);XCTAssertEqual(app.textFields["pairCode"].label,"6-character code")
         let pairing=XCTAttachment(screenshot:app.screenshot());pairing.name="manual-code-pairing";pairing.lifetime = .keepAlways;add(pairing)
         app.buttons["Cancel"].firstMatch.tap()
-        app.buttons["Usage"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["Weekly window"].firstMatch.waitForExistence(timeout:20))
+        tab("gauge.with.needle",in:app)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '% used'")).firstMatch.waitForExistence(timeout:20))
         let usage=XCTAttachment(screenshot:app.screenshot());usage.name="real-provider-usage";usage.lifetime = .keepAlways;add(usage)
         // Do not redeem a reset or send to any conversation during this read-only check.
     }
@@ -68,10 +87,9 @@ final class LiveBridgeTests: XCTestCase {
         let app=XCUIApplication()
         app.launchEnvironment["ZCODER_UI_TEST_CONNECTION"]=link
         app.terminate();app.launch()
-        let computer=app.descendants(matching:.any).matching(identifier:"connectedComputer").firstMatch
-        XCTAssertTrue(computer.waitForExistence(timeout:25));computer.tap()
+        XCTAssertTrue(app.staticTexts["Where to ask you"].waitForExistence(timeout:25));tab("bubble.left.and.text.bubble.right",in:app)
         let testID=try XCTUnwrap(environment["ZCODER_TEST_CLAUDE_SESSION"] ?? environment["TEST_RUNNER_ZCODER_TEST_CLAUDE_SESSION"])
-        let chat=app.staticTexts["chat-claude:\(testID)"]
+        let chat=app.staticTexts["chat-claude:\(testID)"].firstMatch
         XCTAssertTrue(chat.waitForExistence(timeout:10));chat.tap()
         let composer=app.descendants(matching:.any).matching(identifier:"messageComposer").firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout:15));composer.tap();composer.typeText("Phone layout check")
@@ -92,12 +110,11 @@ final class LiveBridgeTests: XCTestCase {
         }
         for provider in ["claude","codex"] {
             app.terminate();app.launch()
-            let computer=app.descendants(matching:.any).matching(identifier:"connectedComputer").firstMatch
-            XCTAssertTrue(computer.waitForExistence(timeout:25),"Open the private connection link in the test simulator first.")
-            computer.tap()
+            XCTAssertTrue(app.staticTexts["Where to ask you"].waitForExistence(timeout:25),"The app did not connect.")
+            tab("bubble.left.and.text.bubble.right",in:app)
             let variable="ZCODER_TEST_\(provider.uppercased())_SESSION"
             let testID=try XCTUnwrap(environment[variable] ?? environment["TEST_RUNNER_"+variable])
-            let chat=app.staticTexts["chat-\(provider):\(testID)"]
+            let chat=app.staticTexts["chat-\(provider):\(testID)"].firstMatch
             XCTAssertTrue(chat.waitForExistence(timeout:10));chat.tap()
             let composer=app.descendants(matching:.any).matching(identifier:"messageComposer").firstMatch
             XCTAssertTrue(composer.waitForExistence(timeout:15))

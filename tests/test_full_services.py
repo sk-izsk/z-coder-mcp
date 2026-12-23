@@ -72,7 +72,7 @@ class PortableQuestionTests(unittest.TestCase):
         import time
         from companion.catalog import Catalog,Source
         from companion.question_mcp import ask
-        from prototype.question_bridge import QuestionBridge
+        from companion.question_bridge import QuestionBridge
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);sid=str(uuid.uuid4());transcript=root/'chat.jsonl'
             (root/'config.json').write_text(json.dumps({'computer':{'id':'mac'},'protectedWorkspaces':[]}))
@@ -103,7 +103,7 @@ class PermissionHookTests(unittest.TestCase):
     def test_allow_once_requires_explicit_matching_answer_and_never_updates_rules(self):
         import concurrent.futures,json,time
         from companion.claude_hooks import permission
-        from prototype.question_bridge import QuestionBridge
+        from companion.question_bridge import QuestionBridge
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);sid=str(uuid.uuid4())
             (root/'config.json').write_text(json.dumps({'sessions':[{'provider':'claude','id':sid,'workspace':'/test'}]}))
@@ -147,7 +147,7 @@ class UploadCreationRecoveryTests(unittest.TestCase):
 
 class ProtectedScopeTests(unittest.TestCase):
     def test_protection_survives_disabled_discovery_and_pinned_chat_workspace_move(self):
-        from prototype.server import App,Problem,load_config
+        from companion.app import App,Problem,load_config
         from companion.scope import interaction_blocked
         with tempfile.TemporaryDirectory() as directory:
             config=load_config(directory);sid=str(uuid.uuid4());config['protectedSessions']=['codex:'+sid]

@@ -1,5 +1,8 @@
 """Normalize reported token counters without conflating quota, context or billing."""
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 import math
+from pathlib import Path
 from companion.pricing import claude_cost, CONTEXT_WINDOWS
 
 
@@ -55,3 +58,33 @@ def chat_telemetry(catalog, provider, sid):
         result["coverage"] = "Deduplicated assistant request records available in this transcript; context is the last request's input estimate. Model maximum, where known, comes from the versioned model reference; the effective desktop limit may differ. Subscription billing is not inferred."
     result["availability"] = "reported" if any(value is not None for value in result["tokens"].values()) else "unavailable"
     return result
+
+
+def tokens(value):
+    """12400000 as 12.4M."""
+    for size, unit in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if value >= size: return f"{value / size:.1f}".removesuffix(".0") + unit
+    return str(int(value))
+
+
+def week(catalog, now=None, days=7):
+    """Tokens per local day, project and model, from the chats this computer can see."""
+    now = now or datetime.now().astimezone()
+    dates = [(now.date() - timedelta(days=n)) for n in reversed(range(days))]
+    since = datetime.combine(dates[0], datetime.min.time()).astimezone(timezone.utc)
+    daily = {day.isoformat(): {"claude": 0, "codex": 0} for day in dates}
+    projects, models, requests = Counter(), Counter(), {}
+    for provider, folder, request, record in catalog.token_records(since.strftime("%Y-%m-%dT%H:%M:%S")):
+        if provider == "claude":
+            # A resumed chat copies earlier requests into its new transcript.
+            if request in requests: continue
+            requests[request] = record
+            used = sum(count(record.get("usage", {}).get(k)) or 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        else: used = max(0, record["end"] - record["start"])
+        day = datetime.fromisoformat(record["observedAt"].replace("Z", "+00:00")).astimezone(now.tzinfo).date().isoformat()
+        if day not in daily or not used: continue
+        daily[day][provider] += used; projects[Path(folder).name] += used; models[record.get("model") or "Unknown model"] += used
+    top = lambda counter: [{"name": name, "tokens": value} for name, value in counter.most_common(6)]
+    cost = claude_cost(list(requests.values()))
+    return {"days": [{"day": day, **value} for day, value in daily.items()], "projects": top(projects), "models": top(models),
+            "cost": {k: cost[k] for k in ("minimum", "maximum", "measurement")}}

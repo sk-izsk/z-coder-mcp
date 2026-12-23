@@ -1,19 +1,25 @@
+// Draws the iOS app icon (light, dark and tinted). Usage: swift scripts/generate-app-icon.swift <AppIcon.appiconset>
+// The Android vectors in res/drawable use the same geometry, scaled to the 72dp visible area.
 import AppKit
 import ImageIO
-let size=1024
-let bitmap=CGContext(data:nil,width:size,height:size,bitsPerComponent:8,bytesPerRow:size*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)!
-NSGraphicsContext.saveGraphicsState();NSGraphicsContext.current=NSGraphicsContext(cgContext:bitmap,flipped:false)
-NSColor(srgbRed:0.03,green:0.05,blue:0.09,alpha:1).setFill();NSBezierPath(rect:NSRect(x:0,y:0,width:size,height:size)).fill()
-func bubble(_ x:CGFloat,_ y:CGFloat,_ w:CGFloat,_ h:CGFloat,_ color:NSColor,_ right:Bool) {
- color.setFill();NSBezierPath(roundedRect:NSRect(x:x,y:y,width:w,height:h),xRadius:104,yRadius:104).fill()
- let tail=NSBezierPath();tail.move(to:NSPoint(x:x+(right ? w-170:160),y:y+35));tail.line(to:NSPoint(x:x+(right ? w-90:70),y:y-85));tail.line(to:NSPoint(x:x+(right ? w-275:285),y:y+35));tail.close();tail.fill()
+
+func rgb(_ hex:Int) -> NSColor {NSColor(srgbRed:CGFloat(hex>>16)/255,green:CGFloat(hex>>8&255)/255,blue:CGFloat(hex&255)/255,alpha:1)}
+
+func draw(_ name:String,background:[NSColor],letter:NSColor,dot:NSColor) {
+    let size=1024
+    let context=CGContext(data:nil,width:size,height:size,bitsPerComponent:8,bytesPerRow:size*4,space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)!
+    NSGraphicsContext.saveGraphicsState();NSGraphicsContext.current=NSGraphicsContext(cgContext:context,flipped:false)
+    NSGradient(colors:background)!.draw(in:NSRect(x:0,y:0,width:size,height:size),angle:-90)
+    let z=NSBezierPath();z.lineWidth=108;z.lineCapStyle = .round;z.lineJoinStyle = .round
+    z.move(to:NSPoint(x:304,y:704));z.line(to:NSPoint(x:720,y:704));z.line(to:NSPoint(x:304,y:320));z.line(to:NSPoint(x:548,y:320))
+    letter.setStroke();z.stroke()
+    dot.setFill();NSBezierPath(ovalIn:NSRect(x:656,y:256,width:128,height:128)).fill()
+    NSGraphicsContext.restoreGraphicsState()
+    let url=URL(fileURLWithPath:CommandLine.arguments[1]).appendingPathComponent(name)
+    let destination=CGImageDestinationCreateWithURL(url as CFURL,"public.png" as CFString,1,nil)!
+    CGImageDestinationAddImage(destination,context.makeImage()!,nil)
+    guard CGImageDestinationFinalize(destination) else {fatalError("Icon export failed")}
 }
-bubble(387,302,450,430,NSColor(srgbRed:0.23,green:0.40,blue:0.70,alpha:1),true)
-bubble(168,377,490,430,NSColor(srgbRed:0.71,green:0.82,blue:1,alpha:1),false)
-NSColor(srgbRed:0.06,green:0.13,blue:0.24,alpha:1).setStroke()
-let command=NSBezierPath();command.lineWidth=36;command.lineCapStyle = .round;command.lineJoinStyle = .round
-command.move(to:NSPoint(x:300,y:654));command.line(to:NSPoint(x:370,y:584));command.line(to:NSPoint(x:300,y:514));command.move(to:NSPoint(x:439,y:514));command.line(to:NSPoint(x:524,y:514));command.stroke()
-NSGraphicsContext.restoreGraphicsState()
-let destination=CGImageDestinationCreateWithURL(URL(fileURLWithPath:CommandLine.arguments[1]) as CFURL,"public.png" as CFString,1,nil)!
-CGImageDestinationAddImage(destination,bitmap.makeImage()!,nil)
-guard CGImageDestinationFinalize(destination) else {fatalError("Icon export failed")}
+draw("icon.png",background:[rgb(0x6474EE),rgb(0x3F4CC2)],letter:.white,dot:rgb(0xF2A93B))
+draw("icon-dark.png",background:[rgb(0x14172E),.black],letter:rgb(0xA9B4FF),dot:rgb(0xF2A93B))
+draw("icon-tinted.png",background:[.black,.black],letter:.white,dot:rgb(0xB0B0B0))

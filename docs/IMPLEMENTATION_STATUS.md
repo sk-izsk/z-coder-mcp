@@ -1,36 +1,37 @@
-# Implementation status — 0.3.1 device-test release
+# What works, and what does not: 0.4.0
 
-December 12, 2026, America/Toronto. This ledger distinguishes source implementation, observed tests and remaining deployment/provider work.
+December 22, 2026, America/Toronto. Test evidence is in [NATIVE_BUILD_RESULTS.md](NATIVE_BUILD_RESULTS.md).
 
-## Delivered in this pass
+## Works
 
-- Version 0.3.1 adds an animated three-dot working bubble, foreground/reduced-motion adaptation, bottom-of-conversation anchoring for long replies, and return-to-latest controls while reading older messages.
+- **Inbox:** every question, permission request and failure from every paired Mac in one list. Allow once or Deny, with the full command and a risk note. High-risk requests ask twice. No permanent permission is ever granted from a device.
+- **Where to ask:** automatic (the Mac when you are at it, the device when you are away), or always one of them.
+- **Alerts:** a switch for each kind, quiet hours and muted chats. Android can answer from the notification.
+- **Chats:** formatted messages, activity steps, changed files, search across all chats, pin, rename, mute and hide, saved prompts. Attach photos and videos from the camera or the gallery, and any file.
+- **Start, steer and stop:** new Claude and Codex chats in folders approved on the Mac, with a choice of model and effort.
+- **Usage:** limits, whether they will last until the reset, a week by day, project and model, estimated API cost, saved Codex resets.
+- **Android:** Home Screen widget and Quick Settings tile. **iPad:** split view and keyboard shortcuts.
+- **Connection:** encrypted, and tied to the Mac's own certificate. Works over Wi-Fi or Tailscale, and moves between them.
 
-- Restart-safe SQLite discovery/indexing of locally available Codex and Claude main conversations; partial records, rewrite detection, FTS, stable cursor paging and private-reasoning filtering.
-- Original-session routing with transcript/runtime identity checks, dynamic moved/missing-source handling and protected-workspace enforcement.
-- Device-scoped initial unread baselines, read markers and hide/restore tombstones.
-- Native Android/iPad multi-computer profiles; secure credential/draft/file-draft metadata storage; independent presence states; offline entry/sending gates.
-- In-app QR scanning and manual address + six-character alphanumeric fallback. Single-use five-minute challenges, global attempt throttling, 90-day device grants and independent revocation API. Expired QR and offline computer remain distinct.
-- Paged native search/history, row- and byte-bounded message rendering, conditional authenticated reads, resume-to-latest, model/context/token diagnostics and real Codex/Claude quota windows with freshness.
-- Verified standard Claude API-equivalent cost estimates/ranges for supported request models, plus a bounded background adapter for provider-reported Codex thread estimates. Current Codex test/current threads did not expose a cost; unknown costs remain unavailable.
-- Server/native chunked attachment uploads, SHA-256 verification, restart-safe offsets, native draft retry/recovery and original-chat file references.
-- Scoped Claude question, permission and activity hooks; explicit allow-once/deny without persistent permission-rule changes. Portable question MCP blocks for the mobile answer and returns that original tool result.
-- Durable deduplicated message/question/usage/reset event feed, Android local actions/WorkManager and optional FCM adapter, Apple local categories/actions and optional signed-install APNs adapter.
-- Codex banked reset availability/expiry display and explicit redemption with account-bound persistent idempotency keys/receipts. No automatic redemption or purchase.
-- Private VPN address support, optional dependencies/configuration status, per-user login-agent installation with independent runtime/state in Application Support, native app icons and AMOLED/readable form design.
+## Limits
 
-## Verification
+- Codex's own built-in questions and permission prompts cannot be answered remotely; it offers no way to do that. Codex can ask through the `ask_mobile_question` tool instead.
+- Claude questions and approvals need the hooks in that project and a chat started after they were added.
+- LiveContainer cannot receive background alerts. Those need a build signed with an Apple developer account.
+- Chats indexed before 0.4.0 show no activity steps for old work, and Codex daily totals start from the update.
+- Claude's personal offers cannot be read; there is a link to the official page.
+- Attachments are file references, not images or video inside the prompt.
+- Pairing with a typed code trusts the first Mac that answers at that address. The QR code carries the Mac's fingerprint, so prefer it on a network you do not control.
 
-The Python suite, shared contracts, builds and latest native UI evidence are recorded in [NATIVE_BUILD_RESULTS.md](NATIVE_BUILD_RESULTS.md). Live read-only checks found 42 main conversations, both providers' real quota windows and two Codex banked resets. A single-use code produced a device-bound grant; file chunks completed and were removed without sending any provider message. Protected-project capabilities remained read-only. New source checks did not redeem a real reset.
+## Not tried yet
 
-## Remaining requirements and honest limits
+- Android on a real device or emulator since 0.4.0, including the widget, the tile and updates
+- Live Firebase alerts, Tailscale on cellular, and a second Mac
 
-- A live Firebase project/service account and Apple APNs signing configuration are absent. Adapter/receiver source is implemented; end-to-end external push delivery is not validated. LiveContainer cannot receive remote push.
-- Tailscale is not installed/signed in here. The clients accept its private IPv4 range and the server supports a VPN endpoint; cellular-away-from-home validation still needs the user's VPN setup. No public hosted relay has been implemented or deployed. The first remote architecture uses the private VPN instead of the earlier mandatory relay plan.
-- Codex built-in question/permission callback ownership remains unavailable in the tested original desktop session. Portable MCP questions are a separate supported flow, not proof of those callbacks.
-- Current SessionWatcher Claude telemetry does not expose personalized claimable promotions. Official Usage links are present; universal promotion/claim detection is not implemented.
-- New Claude permission hooks need fresh project sessions and a live human approval validation. Hooks are installed in this project only; unrelated projects remain readable without adopting interaction hooks. The protected project is never enrolled for interaction.
-- Files are local references, not native inline video/image payloads. Native cache files may be purged by the OS; if secure storage is unavailable in an unsigned/LiveContainer installation, connection/draft persistence cannot be guaranteed.
-- Release-grade TLS enrollment/public relay, broad provider/version compatibility, multiple physical computers, signed-store distribution and the full physical battery/accessibility matrix remain production work. Legacy local prototype owner links do not have per-device expiry/revocation semantics.
+## Left out on purpose
 
-This is ready for a broader device test of the local implementation. It is not a claim that every original production milestone or provider limitation has been solved.
+A hosted relay, a code editor or terminal, "Always allow" from a device, and spending saved resets automatically.
+
+## User feedback
+
+- December 12, 2026: the pairing page button touched the QR card. Fixed in 0.4.0: the code, address and button now sit beside the QR with their own spacing.

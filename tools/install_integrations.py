@@ -20,10 +20,14 @@ def install_claude(project):
     hooks=data.setdefault('hooks',{})
     runtime=INSTALL/'runtime' if (INSTALL/'runtime/companion/claude_hooks.py').is_file() else ROOT
     command=shlex.join([sys.executable,str(runtime/'companion/claude_hooks.py')])
-    question=shlex.join([sys.executable,str(runtime/'prototype/claude_question_hook.py')])
-    owned={shlex.join([sys.executable,str(base/name)]) for base in (ROOT,runtime) for name in ('companion/claude_hooks.py','prototype/claude_question_hook.py')}
+    question=command+' --question'
+    scripts={str(base/name) for base in (ROOT,runtime) for name in ('companion/claude_hooks.py','prototype/claude_question_hook.py')}
+    # Whichever Python installed it: a second copy would ask the phone everything twice.
+    def owned(text):
+        try:return any(part in scripts for part in shlex.split(text or '')[:2])
+        except ValueError:return False
     for event,groups in hooks.items():
-        for group in groups:group['hooks']=[h for h in group.get('hooks',[]) if h.get('command') not in owned]
+        for group in groups:group['hooks']=[h for h in group.get('hooks',[]) if not owned(h.get('command'))]
         hooks[event]=[group for group in groups if group.get('hooks')]
 
     registrations=[('PreToolUse','AskUserQuestion',question,600),('PermissionRequest','*',command,600)]
@@ -32,6 +36,9 @@ def install_claude(project):
         groups=hooks.setdefault(event,[])
         if not any(g.get('matcher')==matcher and any(h.get('command')==script for h in g.get('hooks',[])) for g in groups):
             groups.append({'matcher':matcher,'hooks':[{'type':'command','command':script,'timeout':timeout}]})
+    # Installing it here is the approval; otherwise Claude stops to ask about it in every new chat.
+    trusted=data.setdefault('enabledMcpjsonServers',[])
+    if 'zcoder-human-questions' not in trusted:trusted.append('zcoder-human-questions')
     target.write_text(json.dumps(data,indent=2));target.chmod(0o600)
     # Generated local MCP configuration, excluded from Git because paths are machine-specific.
     mcp=project/'.mcp.json';data=json.loads(mcp.read_text()) if mcp.exists() else {}
