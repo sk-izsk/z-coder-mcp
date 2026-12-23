@@ -38,4 +38,8 @@ Alerts show while the app is open. Background alerts need a build signed with an
 
 ## Pairing and trust
 
+Everything between a device and the Mac is encrypted. The Mac makes its own certificate, and the pairing QR code carries that certificate's fingerprint, so a device refuses any other computer that answers in its place. A typed code cannot carry it: the app then trusts the first Mac that answers at that address. Devices use port 47932. Port 47931 is unencrypted and only answers on the Mac itself.
+
+To replace the certificate, delete `tls-cert.pem` and `tls-key.pem` from the companion's `state` folder, run `make install` and pair every device again.
+
 A pairing code works once, for five minutes, and at most ten codes can be tried in that time. A paired device stays trusted for 90 days after it was last used and can be revoked under Computers, Settings.

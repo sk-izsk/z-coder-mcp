@@ -1,5 +1,6 @@
 import SwiftUI
 import Shared
+import PhotosUI
 import UniformTypeIdentifiers
 
 struct ChatView: View {
@@ -7,6 +8,9 @@ struct ChatView: View {
     let chat:BridgeSession
     @State private var followLatest=true
     @State private var pickingFile=false
+    @State private var pickingMedia=false
+    @State private var takingMedia=false
+    @State private var media:[PhotosPickerItem]=[]
     @State private var showingDetails=false
     @State private var showingChanges=false
     @State private var stopping=false
@@ -88,17 +92,19 @@ struct ChatView: View {
                     HStack(alignment:.bottom,spacing:12) {
                         let draft=store.draftFor(chat.key).trimmingCharacters(in:.whitespacesAndNewlines)
                         Menu {
-                            Button("Attach a file",systemImage:"paperclip") {pickingFile=true}
+                            if UIImagePickerController.isSourceTypeAvailable(.camera) {Button("Take a photo or video",systemImage:"camera") {Task {await closeKeyboard();takingMedia=true}}}
+                            Button("Choose photos or videos",systemImage:"photo.on.rectangle") {pickingMedia=true}
+                            Button("Browse files",systemImage:"folder") {pickingFile=true}
                             if !draft.isEmpty && !store.prompts.contains(draft) {Button("Save this message as a prompt",systemImage:"bookmark") {store.prompts.insert(draft,at:0)}}
                             if !store.prompts.isEmpty {
                                 Section("Saved prompts") {ForEach(store.prompts,id:\.self) {prompt in Button(String(prompt.prefix(80))) {addToDraft(prompt)}}}
                                 Menu("Delete a prompt",systemImage:"trash") {ForEach(store.prompts,id:\.self) {prompt in Button(String(prompt.prefix(80)),role:.destructive) {store.prompts.removeAll {$0==prompt}}}}
                             }
-                        } label: {Image(systemName:"plus").frame(width:44,height:44)}.accessibilityLabel("Attach a file or use a saved prompt").disabled(store.sending)
+                        } label: {Image(systemName:"plus").frame(width:44,height:44)}.accessibilityLabel("Attach something or use a saved prompt").disabled(store.sending)
                         TextField("Message \(chat.providerName)",text:Binding(get:{store.draftFor(chat.key)},set:{store.setDraft(chat.key,$0)}),axis:.vertical)
                             .lineLimit(1...5).frame(minHeight:44).focused($composerFocused)
                             .contentShape(.rect).onTapGesture {composerFocused=true}.accessibilityIdentifier("messageComposer")
-                        Button {Task {await store.send()}} label: {Image(systemName:store.sending ? "ellipsis":"arrow.up").font(.headline).frame(width:44,height:44)}.buttonStyle(.borderedProminent).clipShape(.circle)
+                        Button {Task {await store.send()}} label: {Image(systemName:store.sending ? "ellipsis":"arrow.up").font(.headline).frame(width:44,height:44)}.buttonStyle(.borderedProminent).tint(.action).clipShape(.circle).keyboardShortcut(.return)
                             .accessibilityLabel("Send message").accessibilityIdentifier("sendMessage")
                             .disabled(store.sending || store.isUncertain(chat) || store.historyError != nil || (store.draftFor(chat.key).trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && store.filesFor(chat.key).isEmpty) || store.filesFor(chat.key).contains {$0.status != "ready"} || store.draftFor(chat.key).count>8000)
                     }.padding(.horizontal,16).padding(.vertical,8).composerSurface().padding(.horizontal,14).padding(.bottom,8)
@@ -108,8 +114,17 @@ struct ChatView: View {
         .confirmationDialog("Stop this chat?",isPresented:$stopping,titleVisibility:.visible) {Button("Stop",role:.destructive) {Task {await store.stop(chat.key)}}} message: {
             Text(chat.provider=="claude" ? "Changes it already made stay. To carry on later, open the chat in Claude Code on the Mac.":"Changes it already made stay. You can send another message to carry on.")
         }
-        .fileImporter(isPresented:$pickingFile,allowedContentTypes:[.item],allowsMultipleSelection:false) {result in
-            if case .success(let urls)=result,let url=urls.first {Task {await store.attach(url)}}
+        .fileImporter(isPresented:$pickingFile,allowedContentTypes:[.item],allowsMultipleSelection:true) {result in
+            if case .success(let urls)=result {Task {await store.attach(urls,to:chat.key)}}
+        }
+        // Compatible turns HEIC into JPEG, which both agents can open.
+        .photosPicker(isPresented:$pickingMedia,selection:$media,maxSelectionCount:10,matching:.any(of:[.images,.videos]),preferredItemEncoding:.compatible)
+        .onChange(of:media) {_,items in
+            guard !items.isEmpty else {return}
+            media=[];Task {await store.attach(items,to:chat.key)}
+        }
+        .fullScreenCover(isPresented:$takingMedia) {
+            CameraView {url in takingMedia=false;if let url {Task {await store.attach([url],to:chat.key)}}}.ignoresSafeArea()
         }
         .onChange(of:store.focus,initial:true) {_,at in if at != nil {followLatest=false}}
         .task(id:chat.key) {if store.activeKey != chat.key {store.select(chat.key)}}

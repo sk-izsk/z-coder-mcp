@@ -1,3 +1,5 @@
+import SwiftUI
+import PhotosUI
 import Foundation
 import Observation
 import Security
@@ -7,7 +9,18 @@ import CryptoKit
 import UIKit
 
 private struct BridgeHTTPError: Error { let status: Int; let message: String }
-private final class RefuseRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+/// Refuses redirects, and any certificate but the paired Mac's. Names and expiry add nothing to that.
+private final class PinnedMac: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let expected:String?
+    /// The certificate shown on first contact, for a typed code.
+    private(set) var seen=""
+    init(_ expected:String?) {self.expected=expected}
+    func urlSession(_ session:URLSession,task:URLSessionTask,didReceive challenge:URLAuthenticationChallenge,completionHandler:@escaping (URLSession.AuthChallengeDisposition,URLCredential?)->Void) {
+        guard challenge.protectionSpace.authenticationMethod==NSURLAuthenticationMethodServerTrust,let trust=challenge.protectionSpace.serverTrust,
+              let certificate=(SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first else {completionHandler(.performDefaultHandling,nil);return}
+        seen=Data(SHA256.hash(data:SecCertificateCopyData(certificate) as Data)).base64EncodedString().replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")
+        if expected==nil || seen==expected {completionHandler(.useCredential,URLCredential(trust:trust))} else {completionHandler(.cancelAuthenticationChallenge,nil)}
+    }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 }
@@ -99,7 +112,6 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
     @ObservationIgnored private var foreground=false
     @ObservationIgnored private var polling:Task<Void,Never>?
     @ObservationIgnored private var heartbeats:Task<Void,Never>?
-    @ObservationIgnored private let redirects=RefuseRedirects()
     @ObservationIgnored private let deviceID:String
     @ObservationIgnored private var searchQuery=""
     @ObservationIgnored private var searchProvider="All"
@@ -119,7 +131,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
         if let secret=ConnectionKeychain.read() {
             if let data=secret.data(using:.utf8),let rows=try? JSONDecoder().decode([SavedComputer].self,from:data) {
                 saved=Dictionary(rows.map {($0.id,$0)},uniquingKeysWith: {_,new in new})
-                computers=rows.map {ComputerProfile(id:$0.id,name:$0.name)}
+                computers=rows.map {ComputerProfile(id:$0.id,name:$0.name,status:BridgeCodec.shared.mustPairAgain(link:$0.link) ? "pair_again":"reconnecting")}
                 let selected=UserDefaults.standard.string(forKey:"selectedComputer") ?? ""
                 if let initial=saved[selected] ?? rows.first {Task {await connect(initial.link,remember:true)}}
             } else {Task {await connect(secret,remember:true)}}
@@ -151,13 +163,20 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
             }
         }
     }
-    func pair(address:String,code:String) async -> Bool {
+    func pair(address:String,code:String,fingerprint:String) async -> Bool {
         do {
             let base=try BridgeCodec.shared.pairingAddress(value:address)
             let body=String(data:try JSONSerialization.data(withJSONObject:["code":code,"name":"iPhone or iPad"]),encoding:.utf8)!
-            let text=try await request(BridgeConnection(baseUrl:base,token:""),"/api/pair",body:body)
+            // A scanned code brings the Mac's fingerprint. A typed one trusts what this address shows now, and only that from here on.
+            var pin=fingerprint
+            if pin.isEmpty,base.hasPrefix("https:") {
+                // Its own session, so later requests cannot reuse this unchecked connection.
+                let first=PinnedMac(nil),once=URLSession(configuration:.ephemeral);defer {once.finishTasksAndInvalidate()}
+                _=try await once.data(for:URLRequest(url:URL(string:base+"/api/health")!,timeoutInterval:8),delegate:first);pin=first.seen
+            }
+            let text=try await request(BridgeConnection(baseUrl:base,token:"",fingerprint:pin),"/api/pair",body:body)
             guard let result=try JSONSerialization.jsonObject(with:Data(text.utf8)) as? [String:Any],let token=result["token"] as? String else {return false}
-            await connect(base+"/#key="+token,remember:true);return online
+            await connect(BridgeCodec.shared.link(connection:BridgeConnection(baseUrl:base,token:token,fingerprint:pin)),remember:true);return online
         } catch {self.error=(error as? BridgeHTTPError)?.message ?? "Check the computer address and generate a fresh code.";return false}
     }
     func connect(_ link:String,remember:Bool) async {
@@ -175,7 +194,12 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
                 catch {self.error="Connected for this launch. Secure storage is unavailable; paste the link again after closing the app."}
             }
             if attempt==epoch {restartPolling()}
-        } catch {self.error="Paste the complete private connection link from your Mac."}
+        } catch {
+            guard let old=saved.values.first(where:{$0.link==link}) else {self.error="Paste the complete private connection link from your Mac.";return}
+            // Paired before connections were encrypted.
+            polling?.cancel();epoch += 1;selectionEpoch += 1;connection=nil;snapshot=nil;online=false;connecting=false;activeKey=nil
+            selectedComputer=old.id;keyRejected=true;self.error="Connections to your Mac are encrypted now. Pair once more to continue."
+        }
     }
     func disconnect() {
         polling?.cancel(); epoch += 1; selectionEpoch += 1; connection=nil
@@ -194,7 +218,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
         request.setValue(deviceID,forHTTPHeaderField:"X-ZCoder-Device")
         if let cached {request.setValue(cached.tag,forHTTPHeaderField:"If-None-Match")}
         if let body {request.httpMethod="POST"; request.httpBody=Data(body.utf8); request.setValue("application/json",forHTTPHeaderField:"Content-Type")}
-        let (data,response)=try await session.data(for:request,delegate:redirects)
+        let (data,response)=try await session.data(for:request,delegate:PinnedMac(connection.fingerprint))
         if (response as? HTTPURLResponse)?.statusCode==304,let cached {return cached.body}
         guard data.count <= 10*1024*1024, let text=String(data:data,encoding:.utf8), let response=response as? HTTPURLResponse else {throw URLError(.cannotDecodeContentData)}
         guard (200...299).contains(response.statusCode) else {throw BridgeHTTPError(status:response.statusCode,message:BridgeCodec.shared.error(value:text,status:Int32(response.statusCode)))}
@@ -251,7 +275,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
         guard let text=try? await request(connection,"/api/health"+(details ? "?details=1":"")),let next=try? BridgeCodec.shared.health(value:text),attempt==epoch else {return}
         if !next.addresses.isEmpty,saved[next.computer.id] != nil,saved[next.computer.id]?.addresses != next.addresses {saved[next.computer.id]?.addresses=next.addresses;try? saveProfiles()}
         if details || health==nil {health=next}
-        else if let old=health {health=BridgeHealth(computer:next.computer,version:next.version,startedAt:next.startedAt,lastScan:next.lastScan,issues:next.issues,addresses:next.addresses,providers:old.providers,hooks:old.hooks)}
+        else if let old=health {health=BridgeHealth(computer:next.computer,version:next.version,startedAt:next.startedAt,lastScan:next.lastScan,issues:next.issues,addresses:next.addresses,providers:old.providers,hooks:old.hooks,androidBuild:nil)}
     }
     func loadComputer() async {
         await refreshHealth(details:true)
@@ -358,7 +382,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
         if let known=images.object(forKey:(key+path) as NSString) {return known}
         var request=URLRequest(url:URL(string:connection.baseUrl+"/api/sessions/\(key)/image?path="+encoded)!,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:20)
         request.setValue("Bearer \(connection.token)",forHTTPHeaderField:"Authorization");request.setValue(deviceID,forHTTPHeaderField:"X-ZCoder-Device")
-        guard let (data,response)=try? await session.data(for:request,delegate:redirects),(response as? HTTPURLResponse)?.statusCode==200,data.count<=10*1024*1024,
+        guard let (data,response)=try? await session.data(for:request,delegate:PinnedMac(connection.fingerprint)),(response as? HTTPURLResponse)?.statusCode==200,data.count<=10*1024*1024,
               let image=await UIImage(data:data)?.byPreparingThumbnail(ofSize:CGSize(width:1600,height:1600)) else {return nil}
         images.setObject(image,forKey:(key+path) as NSString,cost:Int(image.size.width*image.size.height*4));return image
     }
@@ -415,9 +439,9 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
         let attempt=epoch
         for value in Array(saved.values) where value.id != selectedComputer {
             let status:String
-            do {try await loadInbox(value.id);status="online"}
+            if BridgeCodec.shared.mustPairAgain(link:value.link) {status="pair_again"} else {do {try await loadInbox(value.id);status="online"}
             catch let error as BridgeHTTPError {status=error.status==401 ? "pair_again":"online"}
-            catch {status="offline"}
+            catch {status="offline"}}
             if attempt==epoch,let index=computers.firstIndex(where:{$0.id==value.id}) {computers[index].status=status;presence(value.id,value.name,status)}
         }
     }
@@ -601,10 +625,26 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
     }
     private func saveFiles() {if let data=try? JSONEncoder().encode(files) {try? ConnectionKeychain.save(String(data:data,encoding:.utf8),account:"files")}}
     func filesFor(_ key:String) -> [DraftFile] {files["\(selectedComputer ?? ""):\(key)"] ?? []}
-    func attach(_ url:URL) async {
-        guard let connection,let key=activeKey,let computer=selectedComputer else {return}
+    func attach(_ items:[PhotosPickerItem],to key:String) async {
+        let attempt=epoch
+        delivery="Preparing…"
+        for item in items {
+            let url=try? await item.loadTransferable(type:PickedMedia.self)?.url
+            guard attempt==epoch else {return}
+            delivery=nil
+            if let url {await attach([url],to:key);try? FileManager.default.removeItem(at:url.deletingLastPathComponent())}
+            else {delivery="Could not open one of these. It may still be downloading from iCloud."}
+        }
+    }
+    /// The chat is fixed when the files are picked, so moving to another chat cannot redirect them.
+    func attach(_ urls:[URL],to key:String) async {
+        let attempt=epoch
+        for url in urls where attempt==epoch {await attach(url,to:key)}
+    }
+    private func attach(_ url:URL,to key:String) async {
+        guard let connection,let computer=selectedComputer else {return}
         let scope=computer+":"+key;let attempt=epoch
-        guard files[scope,default:[]].count<10 else {return}
+        guard files[scope,default:[]].count<10 else {delivery="You can attach up to 10 files.";return}
         let access=url.startAccessingSecurityScopedResource();defer {if access {url.stopAccessingSecurityScopedResource()}}
         do {
             let file=try await Task.detached(priority:.utility) {

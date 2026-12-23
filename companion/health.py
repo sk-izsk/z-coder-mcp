@@ -11,6 +11,7 @@ import time
 
 from companion import VERSION
 
+DIST=Path(__file__).resolve().parent.parent/'dist'
 TAILNET=ipaddress.ip_network('100.64.0.0/10')
 
 
@@ -92,4 +93,9 @@ class Health:
                 'discovery':bool(runtime),'lastScan':runtime.last_scan if runtime else None,'issues':len(runtime.errors) if runtime else 0,
                 'addresses':addresses(),'localNetworkOnly':True}
 
-    def details(self):return {**self.report(),'providers':self.providers(),'hooks':self.hooks()}
+    def android_build(self):
+        """Version number of the Android app this computer can hand out, or None."""
+        try:return int(re.search(r'^versionCode=(\d+)$',(DIST/'z-coder-apk.properties').read_text(),re.M)[1]) if (DIST/'z-coder.apk').is_file() else None
+        except (OSError,TypeError):return None
+
+    def details(self):return {**self.report(),'providers':self.providers(),'hooks':self.hooks(),'androidBuild':self.android_build()}

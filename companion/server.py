@@ -22,12 +22,14 @@ from companion.app import App, Problem, load_config
 from companion.pairing import PairingError, qr_svg
 from companion.paths import state_directory
 from companion.telemetry import chat_telemetry, week
+from companion.tls import SecureServer, identity
 from companion.usage_collector import load_usage
 
 WEB = Path(__file__).parent / "web"
 
 
-def handler(app, allowed_hosts):
+def handler(app, allowed_hosts, phones=None):
+    """`phones` is the (port, certificate fingerprint) of the encrypted server that paired devices use."""
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass  # No chat bodies, credentials, or request paths in logs.
@@ -74,7 +76,7 @@ def handler(app, allowed_hosts):
             if host not in allowed_hosts and not (reachable(local[0]) and host == f"{local[0]}:{local[1]}"):
                 raise Problem(403, "Unknown host.")
             origin = self.headers.get("Origin")
-            if origin and origin != "http://" + host:
+            if origin and origin not in ("http://" + host, "https://" + host):
                 raise Problem(403, "Cross-site requests are refused.")
             parsed = urlsplit(self.path)
             path = parsed.path
@@ -99,11 +101,11 @@ def handler(app, allowed_hosts):
                 raise Problem(401,"Device trust expired or was revoked. Pair again with a new QR or connection code.")
             if path=="/api/pairing/invite" and self.command=="POST":
                 self.body();invite=app.pairing.invite()
-                port=self.connection.getsockname()[1]
-                # The page is usually open on the Mac itself; "localhost" would send the phone to itself.
-                host=host if not host.startswith(("localhost","127.")) else (addresses() or ["127.0.0.1"])[0]+f":{port}"
-                payload="zcoder-pair:http://"+host+"#code="+invite["code"]
-                return self.respond(200,{**invite,"qrSvg":qr_svg(payload),"address":"http://"+host,"qrPayload":payload})
+                # Without --lan only a simulator on this Mac can connect.
+                base=f"https://{(addresses() or ['127.0.0.1'])[0]}:{phones[0]}" if phones else "http://127.0.0.1:"+host.rsplit(":",1)[1]
+                pin="&fp="+phones[1] if phones else ""
+                payload="zcoder-pair:"+base+"#code="+invite["code"]+pin
+                return self.respond(200,{**invite,"qrSvg":qr_svg(payload),"address":base.removeprefix("https://"),"qrPayload":payload,"link":base+"/#key="+token+pin})
             if path=="/api/push/config" and self.command=="GET":
                 return self.respond(200,app.push.configuration())
             if path=="/api/push/register" and self.command=="POST":
@@ -206,10 +208,10 @@ def handler(app, allowed_hosts):
             if path == "/api/usage/history" and self.command == "GET" and app.runtime:
                 return self.respond(200, week(app.runtime.catalog))
             if path in ("/api/downloads/android", "/api/downloads/ipad") and self.command == "GET" and not parsed.query:
-                name = "z-coder-debug.apk" if path.endswith("android") else "z-coder-unsigned.ipa"
+                name = "z-coder.apk" if path.endswith("android") else "z-coder-unsigned.ipa"
                 artifact = WEB.parent.parent / "dist" / name
                 if not artifact.is_file():
-                    raise Problem(404, "This test build has not been packaged yet.")
+                    raise Problem(404, "This app has not been built on the Mac yet.")
                 return self.respond(200, artifact.read_bytes(), "application/octet-stream")
             parts = path.split("/")
             if len(parts) == 4 and parts[1:3] == ["api", "sessions"] and self.command == "GET" and app.runtime:
@@ -259,7 +261,7 @@ def handler(app, allowed_hosts):
                         body=self.body();result=app.attachments.create(body.get("id"),key,body.get("name"),body.get("size"),body.get("sha256"))
                     elif len(parts)==6 and self.command=="GET": result=app.attachments.get(parts[5],key)
                     elif len(parts)==7 and self.command=="POST":
-                        body=self.body(360000)
+                        body=self.body(710000) # 256 KiB as base64 is 350 KB, or twice that when every character is an escaped slash
                         if parts[6]=="chunk": result=app.attachments.chunk(parts[5],key,body.get("offset"),base64.b64decode(body.get("data",""),validate=True))
                         elif parts[6]=="finish": result=app.attachments.finish(parts[5],key)
                         elif parts[6]=="remove": app.attachments.remove(parts[5],key);result={"status":"removed"}
@@ -319,9 +321,14 @@ def main():
     config = load_config(args.directory)
     hosts = {f"localhost:{args.port}", f"127.0.0.1:{args.port}"}
     app = App(config, args.directory)
-    server = ThreadingHTTPServer(("0.0.0.0" if args.lan or args.lan_address or args.vpn_address else "127.0.0.1", args.port),
-                                 handler(app, hosts))
-    server.timeout = 10
+    phones = secure = None
+    if args.lan or args.lan_address or args.vpn_address:
+        certificate, key, fingerprint = identity(args.directory)
+        phones = (args.port + 1, fingerprint)
+        secure = SecureServer(("0.0.0.0", phones[0]), handler(app, set(), phones), certificate, key)
+        threading.Thread(target=secure.serve_forever, name="zcoder-phones", daemon=True).start()
+    # Plain HTTP never leaves this computer: hooks, the pairing page and simulators use it.
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), handler(app, hosts, phones))
     announce(args.directory, args.port)
     print(f"Z Coder companion ready at http://127.0.0.1:{args.port}", flush=True)
     try:
@@ -330,6 +337,7 @@ def main():
         pass
     finally:
         server.server_close()
+        if secure: secure.shutdown(); secure.server_close()
         app.close()
 
 

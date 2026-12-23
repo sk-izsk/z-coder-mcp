@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.io.IOException
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.security.KeyStore
 import java.util.UUID
@@ -62,7 +61,7 @@ private object PageCache {
 internal suspend fun request(connection: BridgeConnection, path: String, body: String? = null, deviceId: String = "default", connectMillis: Int = 8000): String = withContext(Dispatchers.IO) {
     val cacheKey=connection.baseUrl+path+deviceId+java.security.MessageDigest.getInstance("SHA-256").digest(connection.token.toByteArray()).joinToString("") {"%02x".format(it)}
     val cached=if(body==null) PageCache.get(cacheKey) else null
-    val http = URL(connection.baseUrl + path).openConnection() as HttpURLConnection
+    val http = PinnedTls.open(connection.baseUrl + path, connection.fingerprint)
     try {
         http.connectTimeout = connectMillis; http.readTimeout = if (body == null) 10000 else 45000
         http.instanceFollowRedirects = false
@@ -94,7 +93,7 @@ internal suspend fun request(connection: BridgeConnection, path: String, body: S
 
 /** An image the Mac agreed to show, no larger than the screen needs. */
 internal suspend fun requestImage(connection:BridgeConnection,path:String,deviceId:String):android.graphics.Bitmap? = withContext(Dispatchers.IO) {
-    val http=URL(connection.baseUrl+path).openConnection() as HttpURLConnection
+    val http=PinnedTls.open(connection.baseUrl+path,connection.fingerprint)
     try {
         http.connectTimeout=8000;http.readTimeout=20000;http.instanceFollowRedirects=false
         http.setRequestProperty("Authorization","Bearer ${connection.token}");http.setRequestProperty("X-ZCoder-Device",deviceId)
@@ -102,6 +101,17 @@ internal suspend fun requestImage(connection:BridgeConnection,path:String,device
         val data=http.inputStream.use {it.readBytes()}
         val size=android.graphics.BitmapFactory.Options().apply {inJustDecodeBounds=true};android.graphics.BitmapFactory.decodeByteArray(data,0,data.size,size)
         android.graphics.BitmapFactory.decodeByteArray(data,0,data.size,android.graphics.BitmapFactory.Options().apply {inSampleSize=maxOf(1,maxOf(size.outWidth,size.outHeight)/1600)})
+    } finally {http.disconnect()}
+}
+
+/** The app package this Mac built, for the system installer. Android itself refuses one signed by anyone else. */
+internal suspend fun downloadUpdate(context:Context,connection:BridgeConnection,deviceId:String):java.io.File = withContext(Dispatchers.IO) {
+    val http=PinnedTls.open(connection.baseUrl+"/api/downloads/android",connection.fingerprint)
+    try {
+        http.connectTimeout=8000;http.readTimeout=60000;http.instanceFollowRedirects=false
+        http.setRequestProperty("Authorization","Bearer ${connection.token}");http.setRequestProperty("X-ZCoder-Device",deviceId)
+        if(http.responseCode!=200) throw BridgeHttpError(http.responseCode,"The Mac has no app to offer right now.")
+        java.io.File(context.cacheDir,"update").apply {mkdirs()}.resolve("z-coder.apk").also {file->http.inputStream.use {input->file.outputStream().use {input.copyTo(it)}}}
     } finally {http.disconnect()}
 }
 
@@ -145,7 +155,7 @@ data class BridgeUiState(
     val activeKey: String? = null, val history: BridgeHistory? = null,
     val steps:List<BridgeStep> = emptyList(),val focus:Long?=null,val hits:List<MessageHit> = emptyList(),val changes:ProjectChanges?=null,
     val byProject:Boolean=false,val prompts:List<String> = emptyList(),val share:SharedDraft?=null,
-    val usageHistory:UsageHistory?=null,val launch:LaunchOptions?=null,val starting:Boolean=false,val startNote:String?=null,
+    val updating:Boolean=false,val usageHistory:UsageHistory?=null,val launch:LaunchOptions?=null,val starting:Boolean=false,val startNote:String?=null,
     val messages: List<BridgeMessage> = emptyList(), val nextBefore: Long? = null,
     val loadingHistory: Boolean = false, val sending: Boolean = false, val delivery: String? = null,
     val hidden: Set<String> = emptySet(), val drafts: Map<String, String> = emptyMap(),
@@ -200,7 +210,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         runCatching {val savedDrafts=org.json.JSONObject(vault.get("drafts") ?: "{}");mutable.value=mutable.value.copy(drafts=savedDrafts.keys().asSequence().associateWith {savedDrafts.getString(it)})}
         mutable.value=mutable.value.copy(byProject=prefs.getBoolean("byProject",false),prompts=org.json.JSONArray(prefs.getString("prompts","[]")).let {rows->(0 until rows.length()).map(rows::getString)})
         runCatching {SavedComputer.all(vault).forEach {saved[it.id]=it}}
-        mutable.value=mutable.value.copy(computers=saved.values.map {ComputerProfile(it.id,it.name)})
+        mutable.value=mutable.value.copy(computers=saved.values.map {if(BridgeCodec.mustPairAgain(it.link)) ComputerProfile(it.id,it.name,"pair_again") else ComputerProfile(it.id,it.name)})
         val initial=(saved[prefs.getString("selectedComputer",null)] ?: saved.values.firstOrNull())?.link ?: vault.get("connection")
         initial?.let {connect(it,true)}
         BridgeNotifications.schedule(application)
@@ -217,7 +227,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         val attempt=epoch
         for((id,value) in saved.toMap()) {
             if(id==mutable.value.selectedComputer) continue
-            val status=try {loadInbox(id);"online"}
+            val status=if(BridgeCodec.mustPairAgain(value.link)) "pair_again" else try {loadInbox(id);"online"}
                 catch(cancel:CancellationException) {throw cancel} catch(e:Exception) {if(e !is BridgeHttpError) "offline" else if(e.status==401) "pair_again" else "online"}
             if(attempt==epoch) profileStatus(id,status)
         }
@@ -236,20 +246,27 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
     }
-    fun pair(address:String,code:String) {
+    fun pair(address:String,code:String,fingerprint:String) {
         val base=try {BridgeCodec.pairingAddress(address)} catch(error:Exception) {mutable.value=mutable.value.copy(error=error.message);return}
         mutable.value=mutable.value.copy(connecting=true,error=null)
         viewModelScope.launch {
             try {
                 val body=org.json.JSONObject().put("code",code).put("name",android.os.Build.MODEL).toString()
-                val result=org.json.JSONObject(request(BridgeConnection(base,""),"/api/pair",body,deviceId))
-                connect(base+"/#key="+result.getString("token"),true)
+                // A scanned code brings the Mac's fingerprint. A typed one trusts what this address shows now, and only that from here on.
+                val pin=fingerprint.ifEmpty {withContext(Dispatchers.IO) {PinnedTls.first(base)}}
+                val result=org.json.JSONObject(request(BridgeConnection(base,"",pin),"/api/pair",body,deviceId))
+                connect(BridgeCodec.link(BridgeConnection(base,result.getString("token"),pin)),true)
             } catch(error:Exception) {mutable.value=mutable.value.copy(connecting=false,error=error.message ?: "Pairing failed. Check the computer address and generate a fresh code.")}
         }
     }
     fun connect(link: String, remember: Boolean) {
         val next = try { BridgeCodec.connection(link) } catch (error: Exception) {
-            mutable.value = mutable.value.copy(error = error.message); return
+            val old = saved.values.find { it.link == link }
+            if (old == null) mutable.value = mutable.value.copy(error = error.message) else { // Paired before connections were encrypted.
+                poll?.cancel(); epoch++; activeEpoch++; connection = null
+                mutable.value = mutable.value.copy(selectedComputer = old.id, keyRejected = true, online = false, connecting = false, snapshot = null, activeKey = null, error = "Connections to your Mac are encrypted now. Pair once more to continue.")
+            }
+            return
         }
         pendingRemember=remember;pendingLink=link.trim()
         poll?.cancel(); epoch++; activeEpoch++; connection = next
@@ -303,7 +320,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun configurePush() {
         mutable.value=mutable.value.copy(pushStatus=BridgePush.register(getApplication(),connection ?: return,deviceId))
     }
-    private fun link(computer:String):BridgeConnection? = if(computer==mutable.value.selectedComputer) connection else saved[computer]?.let {BridgeCodec.connection(it.link)}
+    private fun link(computer:String):BridgeConnection? = if(computer==mutable.value.selectedComputer) connection else saved[computer]?.let {runCatching {BridgeCodec.connection(it.link)}.getOrNull()}
     private suspend fun loadInbox(computer:String) {
         val next=BridgeCodec.inbox(call(link(computer) ?: return,"/api/inbox"))
         if(next.computer.id==computer) {
@@ -342,7 +359,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         if(attempt!=epoch) return
         saved[next.computer.id]?.let {old->if(next.addresses.isNotEmpty() && old.addresses!=next.addresses) {saved[old.id]=old.copy(addresses=next.addresses);runCatching {saveProfiles()}}}
         val old=mutable.value.health
-        mutable.value=mutable.value.copy(health=if(details || old==null) next else next.copy(providers=old.providers,hooks=old.hooks))
+        mutable.value=mutable.value.copy(health=if(details || old==null) next else next.copy(providers=old.providers,hooks=old.hooks,androidBuild=old.androidBuild))
     }
     fun loadComputer() {
         val current=connection ?: return;val attempt=epoch
@@ -380,6 +397,19 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         val current = connection ?: return; val attempt = epoch
         try { val usage = BridgeCodec.usage(call(current, "/api/usage")); if (attempt == epoch) {mutable.value = mutable.value.copy(usage = usage);BridgeNotifications.initialUsage(getApplication(),mutable.value.selectedComputer.orEmpty(),usage)};HomeWidget.usage(getApplication(),usage) }
         catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { /* Keep source timestamps on last-known data. */ }
+    }
+    fun update() {
+        val current=connection ?: return;if(mutable.value.updating) return
+        mutable.value=mutable.value.copy(updating=true,error=null)
+        viewModelScope.launch {
+            val app=getApplication<Application>()
+            val problem=try {
+                val file=downloadUpdate(app,current,deviceId)
+                app.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(androidx.core.content.FileProvider.getUriForFile(app,app.packageName+".files",file),"application/vnd.android.package-archive")
+                    .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK));null
+            } catch(cancel:CancellationException) {throw cancel} catch(error:Exception) {(error as? BridgeHttpError)?.message ?: "Couldn’t get the update. Check the connection and try again."}
+            mutable.value=mutable.value.copy(updating=false,error=problem)
+        }
     }
     fun loadUsageHistory() {
         val current=connection ?: return;val attempt=epoch
@@ -469,7 +499,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         mutable.value.share?.takeIf {key!=null}?.let {shared->
             mutable.value=mutable.value.copy(share=null)
             if(shared.text.isNotBlank()) draft(listOf(draftFor(key!!),shared.text).filter(String::isNotBlank).joinToString("\n"))
-            shared.files.forEach(::attach)
+            attach(shared.files)
         }
     }
     private suspend fun refreshHistory(before: Long? = null) {
@@ -513,11 +543,13 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         runCatching {vault.put("files",scopes.toString())}
     }
     fun filesFor(key:String):List<DraftFile> = mutable.value.files["${mutable.value.selectedComputer}:$key"].orEmpty()
-    fun attach(uri:android.net.Uri) {
+    /** One after another, and always into the chat that was open when they were picked. */
+    fun attach(uris:List<android.net.Uri>) {
         val current=connection ?: return;val key=mutable.value.activeKey ?: return;val host=mutable.value.selectedComputer ?: return
         val scope="$host:$key";val attempt=epoch
-        if(mutable.value.files[scope].orEmpty().size>=10) return
-        viewModelScope.launch {
+        viewModelScope.launch {for(uri in uris) {
+            if(attempt!=epoch) return@launch
+            if(mutable.value.files[scope].orEmpty().size>=10) {mutable.value=mutable.value.copy(delivery="You can attach up to 10 files.");return@launch}
             try {
                 val file=withContext(Dispatchers.IO) {
                     val resolver=getApplication<Application>().contentResolver
@@ -536,7 +568,13 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 saveFiles()
                 uploadFile(current,key,scope,file,attempt)
             } catch(error:Exception) {if(attempt==epoch) mutable.value=mutable.value.copy(delivery=error.message ?: "Could not open this file.")}
-        }
+        }}
+    }
+    fun notice(text:String) {mutable.value=mutable.value.copy(delivery=text)}
+    /** An empty file for the camera app to fill. Photos already copied for upload are cleared first. */
+    suspend fun cameraFile(name:String):android.net.Uri=withContext(Dispatchers.IO) {
+        val app=getApplication<Application>();val folder=java.io.File(app.cacheDir,"camera");folder.deleteRecursively();folder.mkdirs()
+        androidx.core.content.FileProvider.getUriForFile(app,app.packageName+".files",java.io.File(folder,name))
     }
     private suspend fun uploadFile(current:BridgeConnection,key:String,scope:String,file:DraftFile,attempt:Int) {
         fun update(status:String,progress:Float) {

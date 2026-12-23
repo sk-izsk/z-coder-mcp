@@ -120,9 +120,9 @@ internal enum class Tab(val label:String,val icon:Int) {Inbox("Inbox",R.drawable
             ) {insets->Column(Modifier.padding(insets).consumeWindowInsets(insets).fillMaxSize()) {
                 if(state.connecting) LinearProgressIndicator(Modifier.fillMaxWidth())
                 when(tab) {
-                    Tab.Inbox->if(state.computers.isEmpty() && state.snapshot==null) Welcome {setup=true} else InboxList(state,model) {computer,key->tab=Tab.Chats;setChat(computer to key)}
+                    Tab.Inbox->if(state.computers.isEmpty() && state.snapshot==null) Welcome(state.error) {setup=true} else InboxList(state,model) {computer,key->tab=Tab.Chats;setChat(computer to key)}
                     Tab.Chats->when {
-                        state.computers.isEmpty() && state.snapshot==null->Welcome {setup=true}
+                        state.computers.isEmpty() && state.snapshot==null->Welcome(state.error) {setup=true}
                         !state.online && !state.connecting->Offline(state,{setup=true},model::retry)
                         wide->Row {
                             Box(Modifier.width(360.dp)) {ChatList(state,model)}
@@ -142,5 +142,5 @@ internal enum class Tab(val label:String,val icon:Int) {Inbox("Inbox",R.drawable
         }
     }
     if(starting) NewChat(state,model) {starting=false}
-    if(setup) ConnectionDialog({setup=false},{address,code->model.pair(address,code);setup=false}) {link,remember->model.connect(link,remember);setup=false}
+    if(setup) ConnectionDialog({setup=false},{address,code,fingerprint->model.pair(address,code,fingerprint);setup=false}) {link,remember->model.connect(link,remember);setup=false}
 }

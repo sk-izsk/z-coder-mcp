@@ -4,14 +4,20 @@ import kotlin.test.*
 
 class BridgeWireTest {
     private val secret = "a".repeat(43)
+    private val pin = "p".repeat(43)
+    @Test fun nothingLeavesTheMacWithoutEncryption() {
+        for(old in listOf("http://192.168.1.10:47931/#key=$secret","https://192.168.1.10:47932/#key=$secret")) {assertFails {BridgeCodec.connection(old)};assertTrue(BridgeCodec.mustPairAgain(old))}
+        assertFails {BridgeCodec.pairingAddress("http://192.168.1.10:47931")};assertFails {BridgeCodec.pairingScan("zcoder-pair:https://192.168.1.10:47932#code=AB2CD3")}
+        assertEquals("http://127.0.0.1:47931",BridgeCodec.connection("http://127.0.0.1:47931/#key=$secret").baseUrl) // a simulator on the Mac
+    }
     @Test fun privateConnectionOnlyAndNoTokenInDescription() {
-        val connection = BridgeCodec.connection("http://192.168.2.28:47931/#key=$secret")
-        assertEquals("http://192.168.2.28:47931", connection.baseUrl)
+        val connection = BridgeCodec.connection("https://192.168.1.10:47932/#key=$secret&fp=$pin")
+        assertEquals("https://192.168.1.10:47932", connection.baseUrl);assertEquals(pin,connection.fingerprint)
         assertFalse(connection.toString().contains(secret))
         for (host in listOf("8.8.8.8", "172.32.0.1", "192.169.1.1", "192.168.999.1", "user@192.168.1.1")) {
-            assertFails { BridgeCodec.connection("http://$host:47931/#key=$secret") }
+            assertFails { BridgeCodec.connection("https://$host:47932/#key=$secret&fp=$pin") }
         }
-        assertFails { BridgeCodec.connection("http://192.168.1.1:0/#key=$secret") }
+        assertFails { BridgeCodec.connection("https://192.168.1.1:0/#key=$secret&fp=$pin") }
     }
     @Test fun wireContractAcceptsAdditionalFieldsAndNullTimestamp() {
         val history = BridgeCodec.history("""{"messages":[{"id":"m:7","role":"assistant","text":"Hello 📱","timestamp":null,"sequence":7}],"questions":[],"nextBefore":3,"futureField":true}""")
@@ -31,7 +37,7 @@ class BridgeWireTest {
         assertEquals("{\"answers\":{\"Theme?\":[\"Dark\"]}}", BridgeCodec.answer(mapOf("Theme?" to listOf("Dark"))))
     }
     @Test fun setupQrNormalizesAndRejectsUnrelatedCodes() {
-        assertEquals("http://192.168.2.28:47931/#key=$secret", BridgeCodec.scannedConnection("http://192.168.2.28:47931/mobile#key=$secret"))
+        assertEquals("https://192.168.1.10:47932/#key=$secret&fp=$pin", BridgeCodec.scannedConnection("https://192.168.1.10:47932/mobile#key=$secret&fp=$pin"))
         assertFails { BridgeCodec.scannedConnection("https://example.com") }
     }
     @Test fun diagnosticsRetainUnknownCountersAndReportedZero() {
@@ -41,17 +47,17 @@ class BridgeWireTest {
         assertEquals(0.0,usage.accounts.single().windows.single().usedPercent)
     }
     @Test fun pairingQrAndManualFallbackValidateTheSamePrivateAddress() {
-        val invitation=BridgeCodec.pairingScan("zcoder-pair:http://192.168.2.28:47931#code=AB2CD3")
-        assertEquals("AB2CD3",invitation.code)
-        assertEquals(invitation.address,BridgeCodec.pairingAddress("http://192.168.2.28:47931/"))
-        assertFails {BridgeCodec.pairingScan("zcoder-pair:http://8.8.8.8:47931#code=AB2CD3")}
-        assertEquals("http://100.80.1.2:47931",BridgeCodec.connection("http://100.80.1.2:47931/#key=$secret").baseUrl)
-        assertFails {BridgeCodec.connection("http://100.128.1.2:47931/#key=$secret")}
+        val invitation=BridgeCodec.pairingScan("zcoder-pair:https://192.168.1.10:47932#code=AB2CD3&fp=$pin")
+        assertEquals("AB2CD3",invitation.code);assertEquals(pin,invitation.fingerprint)
+        listOf("https://192.168.1.10:47932/","192.168.1.10:47932"," 192.168.1.10 ").forEach {assertEquals(invitation.address,BridgeCodec.pairingAddress(it))}
+        assertFails {BridgeCodec.pairingScan("zcoder-pair:https://8.8.8.8:47932#code=AB2CD3&fp=$pin")}
+        assertEquals("https://100.80.1.2:47932",BridgeCodec.connection("https://100.80.1.2:47932/#key=$secret&fp=$pin").baseUrl)
+        assertFails {BridgeCodec.connection("https://100.128.1.2:47932/#key=$secret&fp=$pin")}
     }
 
     @Test fun movedKeepsKeyAndPortButOnlyToPrivateAddresses() {
-        assertEquals("http://100.80.1.2:47931/#key=$secret",BridgeCodec.moved("http://192.168.2.28:47931/#key=$secret","100.80.1.2"))
-        assertFails {BridgeCodec.moved("http://192.168.2.28:47931/#key=$secret","8.8.8.8")}
+        assertEquals("https://100.80.1.2:47932/#key=$secret&fp=$pin",BridgeCodec.moved("https://192.168.1.10:47932/#key=$secret&fp=$pin","100.80.1.2"))
+        assertFails {BridgeCodec.moved("https://192.168.1.10:47932/#key=$secret&fp=$pin","8.8.8.8")}
     }
     @Test fun healthAndDevicesIgnoreFutureFieldsAndListThisDeviceFirst() {
         val health=BridgeCodec.health("""{"computer":{"id":"m","name":"Mac"},"version":"0.4.0","new":1,"providers":{"codex":{"version":null,"ok":false,"detail":"Not found"}},"hooks":{"projects":["a"],"missing":["b"]}}""")

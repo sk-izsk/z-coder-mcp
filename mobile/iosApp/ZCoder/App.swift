@@ -23,6 +23,7 @@ struct RootView: View {
             NavigationStack {UsageView(store:store)}.tabItem {Label("Usage",systemImage:"gauge.with.needle")}.tag(AppTab.usage)
             NavigationStack {ComputersView(store:store,connect:{setup=true}) {tab = .chats}}.tabItem {Label("Computers",systemImage:"desktopcomputer")}.tag(AppTab.computers)
         }
+        .shortcut("Inbox","1") {tab = .inbox}.shortcut("Chats","2") {tab = .chats}.shortcut("Usage","3") {tab = .usage}.shortcut("Computers","4") {tab = .computers}
         .onAppear {store.setForeground(phase == .active)}
         .task {
             #if DEBUG
@@ -43,7 +44,10 @@ struct RootView: View {
     }
     private var welcome:some View {
         ContentUnavailableView {Label("Connect your Mac",systemImage:"desktopcomputer")}
-            description: {Text("On the Mac, open the Z Coder pairing page and scan its QR code here. Your chats stay on your own computers.")}
+            description: {
+                Text("On the Mac, open the Z Coder pairing page and scan its QR code here. Your chats stay on your own computers.")
+                if let error=store.error {Text(error).foregroundStyle(Color.danger)}
+            }
             actions: {Button("Connect a Mac") {setup=true}.primaryAction()}.background(PageBackground())
     }
     @ViewBuilder private var chats:some View {

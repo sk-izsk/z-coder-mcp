@@ -228,9 +228,10 @@ class App:
         """Claude's own live registry is exact; the hook file covers sessions without one."""
         try:
             live=json.loads(Path(session["registry"]).read_text())
-            if live["sessionId"]==session["id"] and live.get("status") in ("busy","idle"):
+            if live["sessionId"]==session["id"] and live.get("status"):
                 os.kill(live["pid"],0)
-                return "working" if live["status"]=="busy" else "idle"
+                # Anything but busy, such as waiting at a prompt on the Mac, must not leave an older "working" showing.
+                return {"busy":"working","idle":"idle"}.get(live["status"],"unknown")
         except (OSError,ValueError,KeyError,TypeError):pass
         try:
             state=json.loads((self.directory/"activity"/(session["id"]+".json")).read_text())

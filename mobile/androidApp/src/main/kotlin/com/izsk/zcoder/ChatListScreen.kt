@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,7 +83,7 @@ internal fun shortTime(epoch:Double):String {
         Row(Modifier.padding(start=16.dp,top=12.dp,bottom=12.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             ProviderMark(item.provider)
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-                Text(item.title,style=MaterialTheme.typography.titleMedium,fontWeight=if(item.unread) FontWeight.Bold else FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Text(item.title,style=MaterialTheme.typography.titleMedium,fontWeight=if(item.unread) FontWeight.Bold else FontWeight.Medium,maxLines=if(LocalDensity.current.fontScale>=1.5f) 2 else 1,overflow=TextOverflow.Ellipsis)
                 Text(item.preview.ifEmpty {item.statusDetail},maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium,color=c.onSurfaceVariant)
                 Text(item.project+(if(item.pinned) ", pinned" else "")+(if(item.muted) ", muted" else ""),maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelMedium,color=c.primary)
             }

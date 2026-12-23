@@ -15,11 +15,11 @@ struct ComputersView: View {
                         HStack(spacing:14) {
                             Image(systemName:"desktopcomputer").font(.title3).foregroundStyle(Color.iris)
                             VStack(alignment:.leading,spacing:2) {
-                                Text(computer.name).font(.headline).foregroundStyle(Color.primary).accessibilityIdentifier("connectedComputer")
+                                Text(computer.name).font(.headline).foregroundStyle(Color.primary)
                                 Text(status(computer)).font(.subheadline).foregroundStyle(computer.status=="online" ? Color.online:computer.status=="pair_again" ? .needsYou:.secondary)
                             }
                         }.padding(.vertical,6)
-                    }
+                    }.accessibilityIdentifier("connectedComputer")
                     if computer.status=="pair_again" {Button("Pair again",action:connect)}
                     if store.selectedComputer==computer.id {NavigationLink("Health and devices") {ComputerSettingsView(store:store,computer:computer)}}
                 }.listRowBackground(Color.panel)
@@ -121,11 +121,13 @@ struct ConnectionSheet: View {
     @State private var codeMode=false
     @State private var address=""
     @State private var code=""
+    @State private var fingerprint=""
+    @State private var scannedAddress=""
     @Environment(\.dismiss) private var dismiss
     var body:some View {
         NavigationStack {
             ZStack {
-                PageBackground()
+                Color.panel.ignoresSafeArea() // On black, the sheet needs a visible edge.
                 ScrollView {VStack(alignment:.leading,spacing:20) {
                     Text("On the Mac, open the Z Coder pairing page and scan its QR code, or enter its details below.").foregroundStyle(.secondary)
                     Button("Scan QR code",systemImage:"qrcode.viewfinder") {
@@ -142,7 +144,7 @@ struct ConnectionSheet: View {
                     if codeMode {
                         VStack(alignment:.leading,spacing:6) {
                             Text("Computer address").font(.caption).foregroundStyle(.secondary)
-                            TextField("Computer address",text:$address,prompt:Text("http://192.168.1.10:47931").foregroundColor(.secondary)).accessibilityLabel("Computer address").accessibilityIdentifier("pairAddress").textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                            TextField("Computer address",text:$address,prompt:Text("192.168.1.10:47932").foregroundColor(.secondary)).accessibilityLabel("Computer address").accessibilityIdentifier("pairAddress").keyboardType(.numbersAndPunctuation).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
                         }
                         VStack(alignment:.leading,spacing:6) {
                             Text("6-character code").font(.caption).foregroundStyle(.secondary)
@@ -153,10 +155,10 @@ struct ConnectionSheet: View {
                         SecureField("Connection link",text:$link).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).accessibilityIdentifier("connectionLink")
                         Toggle("Remember securely on this device",isOn:$remember)
                     }
-                    if let validation {Text(validation).font(.footnote).foregroundStyle(.red)}
+                    if let validation {Text(validation).font(.footnote).foregroundStyle(Color.danger)}
                     Button("Connect") {
-                        if codeMode {Task {if await store.pair(address:address,code:code) {dismiss()} else {validation=store.error}}}
-                        else {do {_=try BridgeCodec.shared.connection(link:link);Task {await store.connect(link,remember:remember)};dismiss()}
+                        if codeMode {Task {await closeKeyboard();if await store.pair(address:address,code:code,fingerprint:address==scannedAddress ? fingerprint:"") {dismiss()} else {validation=store.error}}}
+                        else {do {_=try BridgeCodec.shared.connection(link:link);Task {await closeKeyboard();dismiss();await store.connect(link,remember:remember)}}
                         catch {validation="Paste the complete private connection link from your Mac."}}
                     }.primaryAction().disabled(codeMode ? code.count != 6 || address.isEmpty:link.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty).accessibilityIdentifier("confirmConnection")
                 }.padding(24).frame(maxWidth:560)}
@@ -165,7 +167,7 @@ struct ConnectionSheet: View {
         .fullScreenCover(isPresented:$scanning) {
             NavigationStack {
                 CameraQRScanner {value in
-                    do {if value.hasPrefix("zcoder-pair:") {let scanned=try BridgeCodec.shared.pairingScan(value:value);address=scanned.address;code=scanned.code;codeMode=true} else {link=try BridgeCodec.shared.scannedConnection(value:value);codeMode=false};validation=nil}
+                    do {if value.hasPrefix("zcoder-pair:") {let scanned=try BridgeCodec.shared.pairingScan(value:value);address=scanned.address.replacingOccurrences(of:"https://",with:"");code=scanned.code;fingerprint=scanned.fingerprint;scannedAddress=address;codeMode=true} else {link=try BridgeCodec.shared.scannedConnection(value:value);codeMode=false};validation=nil}
                     catch {validation="This is not a valid Z Coder connection QR."}
                     scanning=false
                 } failed:{validation="Camera scanning is unavailable. Paste the connection link instead.";scanning=false}

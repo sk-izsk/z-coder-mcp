@@ -1,7 +1,7 @@
 """Single-use short-code enrollment, separate from persistent device trust.
 
-Local test transport is HTTP on a trusted LAN. Production requires TLS or a private
-VPN; short-code entropy is supplemented by expiry, global throttling and one use.
+Phones connect over TLS and learn the certificate from the QR. Short-code entropy is
+supplemented by expiry, global throttling and one use.
 """
 from contextlib import closing
 import hashlib

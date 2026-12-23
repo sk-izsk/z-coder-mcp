@@ -13,6 +13,7 @@ experiments/local/
 local.properties
 *.keystore
 *.jks
+keystore.properties
 **/build/
 **/.build-tools/
 dist/

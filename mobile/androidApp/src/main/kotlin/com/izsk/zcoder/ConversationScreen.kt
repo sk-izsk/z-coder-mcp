@@ -10,6 +10,7 @@ import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.flow.first
 import kotlin.math.sin
 import kotlin.math.PI
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.*
@@ -21,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,11 +36,24 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.izsk.zcoder.shared.*
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.launch
 
 @OptIn(kotlinx.coroutines.FlowPreview::class)
 @Composable internal fun Conversation(state:BridgeUiState,chat:BridgeSession,model:BridgeViewModel) {
     val clipboard=LocalClipboardManager.current
-    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri->uri?.let(model::attach)}
+    val scope=rememberCoroutineScope()
+    val documents=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(),model::attach)
+    val gallery=rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10),model::attach)
+    // Saved, because Android may close this screen while the camera is open.
+    var shot by rememberSaveable {mutableStateOf<String?>(null)}
+    val captured={saved:Boolean->if(saved) shot?.let {model.attach(listOf(android.net.Uri.parse(it)))};shot=null}
+    val photo=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture(),captured)
+    val video=rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo(),captured)
+    fun capture(kind:String,extension:String,camera:androidx.activity.result.ActivityResultLauncher<android.net.Uri>) {scope.launch {
+        val uri=model.cameraFile("$kind ${java.text.SimpleDateFormat("yyyy-MM-dd HH.mm.ss",java.util.Locale.US).format(java.util.Date())}.$extension")
+        shot=uri.toString()
+        try {camera.launch(uri)} catch(_:android.content.ActivityNotFoundException) {model.notice("This device has no camera app.")}
+    }}
     val files=model.filesFor(chat.key)
     val listState=rememberLazyListState();var followLatest by remember(chat.key) {mutableStateOf(state.focus==null)}
     var stopping by remember(chat.key) {mutableStateOf(false)}
@@ -120,9 +135,12 @@ import kotlinx.coroutines.flow.debounce
             val draft=model.draftFor(chat.key)
             var adding by remember {mutableStateOf(false)}
             Box {
-                GlyphButton(R.drawable.ic_add,"Attach a file or use a saved prompt",enabled=!state.sending) {adding=true}
+                GlyphButton(R.drawable.ic_add,"Attach something or use a saved prompt",enabled=!state.sending) {adding=true}
                 DropdownMenu(adding,{adding=false}) {
-                    DropdownMenuItem({Text("Attach a file")},{adding=false;picker.launch(arrayOf("*/*"))},leadingIcon={Glyph(R.drawable.ic_attach)})
+                    DropdownMenuItem({Text("Take a photo")},{adding=false;capture("Photo","jpg",photo)},leadingIcon={Glyph(R.drawable.ic_camera)})
+                    DropdownMenuItem({Text("Record a video")},{adding=false;capture("Video","mp4",video)},leadingIcon={Glyph(R.drawable.ic_video)})
+                    DropdownMenuItem({Text("Choose photos or videos")},{adding=false;gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))},leadingIcon={Glyph(R.drawable.ic_photo)})
+                    DropdownMenuItem({Text("Browse files")},{adding=false;documents.launch(arrayOf("*/*"))},leadingIcon={Glyph(R.drawable.ic_attach)})
                     if(draft.isNotBlank() && draft !in state.prompts) DropdownMenuItem({Text("Save this message as a prompt")},{adding=false;model.setPrompts(listOf(draft.trim())+state.prompts)},leadingIcon={Glyph(R.drawable.ic_check)})
                     state.prompts.forEach {prompt->DropdownMenuItem({Text(prompt,maxLines=2,overflow=TextOverflow.Ellipsis)},{adding=false;model.draft(listOf(draft,prompt).filter {it.isNotBlank()}.joinToString("\n"))},
                         trailingIcon={GlyphButton(R.drawable.ic_close,"Delete saved prompt") {model.setPrompts(state.prompts-prompt)}})}

@@ -1,4 +1,4 @@
-.PHONY: test doctor serve install pair hooks push approve
+.PHONY: test doctor serve install pair hooks push approve android-key apk ipa
 
 test:
 	python3 -m unittest discover -s tests -v
@@ -20,6 +20,15 @@ approve:
 
 push:
 	python3 -m companion.push "$(services)" "$(key)"
+
+android-key:
+	sh scripts/android-key.sh
+
+apk:
+	sh scripts/build-apk.sh
+
+ipa:
+	sh scripts/build-ipa.sh
 
 serve:
 	python3 -m companion.server

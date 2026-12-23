@@ -9,6 +9,8 @@ extension Color {
         })
     }
     static let iris=pair(0x4351CC,0xA9B4FF)
+    /// Behind white button text; plain iris is too pale for that in dark mode.
+    static let action=pair(0x4351CC,0x5865E0)
     static let page=pair(0xF5F6FC,0x000000)
     static let panel=pair(0xFFFFFF,0x141621)
     static let mine=pair(0xE0E4FF,0x242D78)
@@ -23,9 +25,18 @@ extension Color {
     static let online=pair(0x237A52,0x4CC38A)
 }
 
+/// A page created while the keyboard is still sliding away keeps a gap of its height, so wait for it to finish.
+@MainActor func closeKeyboard() async {
+    if UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil) {try? await Task.sleep(for:.milliseconds(400))}
+}
+
 extension View {
     @ViewBuilder func primaryAction() -> some View {
-        if #available(iOS 26, *) {buttonStyle(.glassProminent)} else {buttonStyle(.borderedProminent)}
+        if #available(iOS 26, *) {buttonStyle(.glassProminent).tint(.action)} else {buttonStyle(.borderedProminent).tint(.action)}
+    }
+    /// A keyboard shortcut with no button of its own on screen. Its name shows when ⌘ is held.
+    func shortcut(_ name:String,_ key:KeyEquivalent,action:@escaping ()->Void) -> some View {
+        background {Button(name,action:action).keyboardShortcut(key).opacity(0).accessibilityHidden(true)}
     }
     @ViewBuilder func composerSurface() -> some View {
         if #available(iOS 26, *) {glassEffect(.regular,in:.rect(cornerRadius:26))} else {background(.regularMaterial,in:.rect(cornerRadius:26))}

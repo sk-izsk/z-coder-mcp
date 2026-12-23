@@ -6,10 +6,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-/** Local-prototype credentials. Never include the token in logs or diagnostics. */
-class PairingConnection(val address:String,val code:String)
+/** Never include a code or token in logs or diagnostics. */
+class PairingConnection(val address:String,val code:String,val fingerprint:String="")
 
-class BridgeConnection(val baseUrl: String, val token: String) {
+class BridgeConnection(val baseUrl: String, val token: String, val fingerprint: String = "") {
     override fun toString() = "BridgeConnection($baseUrl, token=redacted)"
 }
 
@@ -118,53 +118,62 @@ class BridgeConnection(val baseUrl: String, val token: String) {
 @Serializable data class ProviderHealth(val version:String?=null,val ok:Boolean=false,val detail:String="")
 @Serializable data class HookHealth(val projects:List<String> = emptyList(),val missing:List<String> = emptyList())
 @Serializable data class BridgeHealth(val computer:BridgeComputer,val version:String="",val startedAt:Double=0.0,val lastScan:Double?=null,
-    val issues:Int=0,val addresses:List<String> = emptyList(),val providers:Map<String,ProviderHealth> = emptyMap(),val hooks:HookHealth=HookHealth())
+    val issues:Int=0,val addresses:List<String> = emptyList(),val providers:Map<String,ProviderHealth> = emptyMap(),val hooks:HookHealth=HookHealth(),val androidBuild:Int?=null)
 @Serializable data class PairedDevice(val id:String,val name:String,val createdAt:Double=0.0,val expiresAt:Double=0.0,val current:Boolean=false)
 @Serializable private data class DeviceList(val devices:List<PairedDevice>)
 
 object BridgeCodec {
     private val json = Json { ignoreUnknownKeys = true }
 
+    private const val CODE_PORT=47932
+    /** Private IPv4 only. Everything except a simulator on the Mac itself is encrypted. */
+    private fun base(scheme:String,host:String,port:String):String {
+        val octets=host.split('.').map {it.toInt()}
+        require(octets.all {it in 0..255} && (octets[0]==10 || octets[0]==127 || (octets[0]==192 && octets[1]==168) || (octets[0]==100 && octets[1] in 64..127) || (octets[0]==172 && octets[1] in 16..31))) {
+            "Z Coder connects only to a private address, on your network or Tailscale."
+        }
+        require(port.toInt() in 1..65535) {"That port number is not valid."}
+        require(scheme=="https" || octets[0]==127) {"This Mac now uses an encrypted connection. Pair again with a new QR code."}
+        return "$scheme://$host:$port"
+    }
+    private const val HOST="((?:[0-9]{1,3}\\.){3}[0-9]{1,3})"
+    /** The fingerprint is the SHA-256 of the Mac's certificate, so no other computer can answer in its place. */
     @Throws(Exception::class)
     fun connection(link: String): BridgeConnection {
-        // Deliberately limited to literal private IPv4/loopback for this HTTP LAN prototype.
-        // Production enrollment/TLS is a separate protocol, not a switch to permit public HTTP.
-        val match = Regex("^http://((?:[0-9]{1,3}\\.){3}[0-9]{1,3}):([0-9]{1,5})/?#key=([A-Za-z0-9_-]{32,256})$")
-            .matchEntire(link.trim()) ?: throw IllegalArgumentException("Paste the complete local connection link from your Mac.")
-        val octets = match.groupValues[1].split('.').map { it.toInt() }
-        require(octets.all { it in 0..255 } && (octets[0] == 10 || octets[0] == 127 ||
-            (octets[0] == 192 && octets[1] == 168) || (octets[0] == 100 && octets[1] in 64..127) || (octets[0] == 172 && octets[1] in 16..31))) {
-            "This test build connects only to a private LAN address."
-        }
-        val port = match.groupValues[2].toInt()
-        require(port in 1..65535) { "Invalid bridge port." }
-        return BridgeConnection("http://${match.groupValues[1]}:$port", match.groupValues[3])
+        val (scheme,host,port,token,fingerprint)=Regex("^(https?)://$HOST:([0-9]{1,5})/?#key=([A-Za-z0-9_-]{32,256})(?:&fp=([A-Za-z0-9_-]{43}))?$")
+            .matchEntire(link.trim())?.destructured ?: throw IllegalArgumentException("Paste the complete connection link from your Mac.")
+        val base=base(scheme,host,port)
+        require(scheme=="http" || fingerprint.isNotEmpty()) {"Paste the complete connection link from your Mac."}
+        return BridgeConnection(base,token,fingerprint)
     }
+    fun link(connection:BridgeConnection):String = connection.baseUrl+"/#key="+connection.token+(if(connection.fingerprint.isEmpty()) "" else "&fp="+connection.fingerprint)
+    /** Saved by a version from before encryption, or damaged. */
+    fun mustPairAgain(link:String):Boolean = runCatching {connection(link)}.isFailure
 
+    /** What someone types: the address alone is enough. */
     @Throws(Exception::class)
     fun pairingAddress(value:String):String {
-        val checked=connection(value.trim().trimEnd('/')+"/#key="+"A".repeat(43))
-        return checked.baseUrl
+        val (scheme,host,port)=Regex("^(?:(https?)://)?$HOST(?::([0-9]{1,5}))?/?$").matchEntire(value.trim())?.destructured
+            ?: throw IllegalArgumentException("Enter the address shown on the pairing page, such as 192.168.1.10:$CODE_PORT.")
+        return base(scheme.ifEmpty {"https"},host,port.ifEmpty {"$CODE_PORT"})
     }
     @Throws(Exception::class)
     fun pairingScan(value:String):PairingConnection {
-        val match=Regex("^zcoder-pair:(http://[^#]+)#code=([A-Z2-9]{6})$").matchEntire(value.trim())
+        val (address,code,fingerprint)=Regex("^zcoder-pair:(https?://[^#]+)#code=([A-Z2-9]{6})(?:&fp=([A-Za-z0-9_-]{43}))?$").matchEntire(value.trim())?.destructured
             ?: throw IllegalArgumentException("This is not a Z Coder pairing QR.")
-        return PairingConnection(pairingAddress(match.groupValues[1]),match.groupValues[2])
+        val checked=pairingAddress(address)
+        require(checked.startsWith("http:") || fingerprint.isNotEmpty()) {"This is not a Z Coder pairing QR."}
+        return PairingConnection(checked,code,fingerprint)
     }
 
     @Throws(Exception::class)
-    fun scannedConnection(value: String): String {
-        val normalized = value.trim().replace("/mobile#key=", "/#key=")
-        val checked = connection(normalized)
-        return checked.baseUrl + "/#key=" + checked.token
-    }
+    fun scannedConnection(value: String): String = link(connection(value.trim().replace("/mobile#key=", "/#key=")))
 
     /** The same computer and key at another of its addresses, after its network changed. */
     @Throws(Exception::class)
     fun moved(link:String,address:String):String = connection(link).let {current->
         val port=current.baseUrl.substringAfterLast(':')
-        "http://$address:$port/#key=${current.token}".also {connection(it)}
+        link(BridgeConnection(current.baseUrl.substringBefore("://")+"://$address:$port",current.token,current.fingerprint)).also {connection(it)}
     }
     @Throws(Exception::class) fun health(value:String):BridgeHealth = json.decodeFromString(value)
     @Throws(Exception::class) fun devices(value:String):List<PairedDevice> = json.decodeFromString<DeviceList>(value).devices.sortedByDescending {it.current}

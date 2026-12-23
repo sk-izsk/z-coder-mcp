@@ -566,10 +566,11 @@ class Catalog:
         if not words or len(query) > 500 or not any(c.isalnum() for c in query):
             raise ValueError("Enter a word to search for.")
         expression = " AND ".join('"' + word.replace('"', '""') + '"*' for word in words)
+        # CROSS JOIN keeps the text index in front. It then reads matches newest first and stops at the limit.
         with self.db() as db:
             rows = db.execute("SELECT m.sequence,m.role,m.timestamp,s.provider,s.id,s.title,s.cwd,s.updated," + PREFS + ",snippet(message_search,0,'','','…',28) AS snippet FROM message_search f "
-                "JOIN messages m ON m.sequence=f.rowid JOIN sessions s ON s.provider=m.provider AND s.id=m.session LEFT JOIN chat_prefs p ON p.provider=s.provider AND p.session=s.id "
-                "WHERE message_search MATCH ? AND NOT EXISTS(SELECT 1 FROM visibility v WHERE v.device=? AND v.provider=s.provider AND v.session=s.id AND v.hidden=1) ORDER BY m.sequence DESC LIMIT ?", (expression, device, limit)).fetchall()
+                "CROSS JOIN messages m ON m.sequence=f.rowid JOIN sessions s ON s.provider=m.provider AND s.id=m.session LEFT JOIN chat_prefs p ON p.provider=s.provider AND p.session=s.id "
+                "WHERE message_search MATCH ? AND NOT EXISTS(SELECT 1 FROM visibility v WHERE v.device=? AND v.provider=s.provider AND v.session=s.id AND v.hidden=1) ORDER BY f.rowid DESC LIMIT ?", (expression, device, limit)).fetchall()
         return [{"sessionKey": r["provider"] + ":" + r["id"], "provider": r["provider"], "title": renamed(r)["title"], "project": Path(r["cwd"]).name, "sequence": r["sequence"],
                  "role": r["role"], "timestamp": r["timestamp"], "snippet": r["snippet"]} for r in rows]
 
@@ -579,5 +580,5 @@ class Catalog:
             raise ValueError("Enter a bounded history search.")
         expression = " AND ".join('"' + word.replace('"', '""') + '"*' for word in words)
         with self.db() as db:
-            rows = db.execute("SELECT m.* FROM message_search f JOIN messages m ON m.sequence=f.rowid WHERE message_search MATCH ? AND m.provider=? AND m.session=? ORDER BY m.sequence DESC LIMIT ?", (expression, provider, sid, limit)).fetchall()
+            rows = db.execute("SELECT m.* FROM message_search f CROSS JOIN messages m ON m.sequence=f.rowid WHERE message_search MATCH ? AND m.provider=? AND m.session=? ORDER BY f.rowid DESC LIMIT ?", (expression, provider, sid, limit)).fetchall()
             return [{"id": f"{provider}:{sid}:{r['sequence']}", "sequence": r["sequence"], "role": r["role"], "text": r["text"], "timestamp": r["timestamp"]} for r in rows]

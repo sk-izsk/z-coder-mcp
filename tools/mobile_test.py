@@ -97,11 +97,12 @@ def start(address, port, enable_discovery=True, protect=(), computer_name=None):
             time.sleep(0.1)
     else:
         raise RuntimeError("The bridge did not become ready.")
-    link = f"http://{address}:{port}/#key={config['token']}"
-    setup = f"http://{address}:{port}/mobile#key={config['token']}"
+    from companion.tls import identity
+    link = f"https://{address}:{port + 1}/#key={config['token']}&fp={identity(DIRECTORY)[2]}"
+    setup = f"http://127.0.0.1:{port}/mobile#key={config['token']}"
     private_file(MOBILE / "connection.txt", link)
     private_file(MOBILE / "setup-url.txt", setup)
-    print(f"Mobile bridge ready on {address}:{port}; {len(config['sessions'])} enrolled chats.")
+    print(f"Mobile bridge ready on {address}:{port + 1}; {len(config['sessions'])} enrolled chats.")
     print("Pair a device with: make pair. The private link is in reports/mobile/; no key is printed.")
 
 

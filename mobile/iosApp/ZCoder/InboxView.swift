@@ -108,7 +108,7 @@ private struct ApprovalBody: View {
         HStack(spacing:12) {
             Button {if denying {submit([question:["Deny"]],[question:reason])} else {denying=true}} label: {Text("Deny").fontWeight(.medium).frame(maxWidth:.infinity)}.buttonStyle(CardChoice()).disabled(!enabled)
             if denying {Button {denying=false} label: {Text("Cancel").frame(maxWidth:.infinity,minHeight:32)}.buttonStyle(.borderless)}
-            else {Button {if approval.risk=="high" {confirming=true} else {allow()}} label: {Text("Allow once").fontWeight(.medium).frame(maxWidth:.infinity,minHeight:34)}.buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius:14)).disabled(!enabled)}
+            else {Button {if approval.risk=="high" {confirming=true} else {allow()}} label: {Text("Allow once").fontWeight(.medium).frame(maxWidth:.infinity,minHeight:34)}.buttonStyle(.borderedProminent).tint(.action).buttonBorderShape(.roundedRectangle(radius:14)).disabled(!enabled)}
         }.confirmationDialog("Allow this once?",isPresented:$confirming,titleVisibility:.visible) {Button("Allow once",role:.destructive,action:allow)} message: {Text(approval.riskLabel)}
     }
     private func allow() {submit([question:["Allow once"]],[:])}

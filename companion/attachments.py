@@ -23,7 +23,7 @@ class AttachmentStore:
     def db(self):return closing(sqlite3.connect(self.database,timeout=10))
     def get(self,identifier,session):
         with self.db() as db:
-            db.row_factory=sqlite3.Row;row=db.execute('SELECT * FROM uploads WHERE id=? AND session=?',(identifier,session)).fetchone()
+            db.row_factory=sqlite3.Row;row=db.execute('SELECT * FROM uploads WHERE id=? AND session=?',(str(identifier).lower(),session)).fetchone()
         if not row:raise ValueError('Attachment unavailable')
         return dict(row)
     def create(self,identifier,session,name,size,sha):

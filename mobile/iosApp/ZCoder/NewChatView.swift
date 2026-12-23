@@ -38,7 +38,7 @@ struct NewChatView: View {
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) {Button("Cancel") {dismiss()}}
                 ToolbarItem(placement:.confirmationAction) {
-                    Button(store.starting ? "Starting…":"Start") {Task {if let key=await store.start(provider,project,text.trimmingCharacters(in:.whitespacesAndNewlines),model,effort) {dismiss();open(key)}}}
+                    Button(store.starting ? "Starting…":"Start") {Task {if let key=await store.start(provider,project,text.trimmingCharacters(in:.whitespacesAndNewlines),model,effort) {await closeKeyboard();dismiss();open(key)}}}
                         .disabled(store.starting || project.isEmpty || text.count>8000 || text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
             }

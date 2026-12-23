@@ -57,7 +57,7 @@ def install(port=47931):
         source=ROOT/name;target=runtime/name
         if source.resolve()!=target.resolve():shutil.copytree(source,target,dirs_exist_ok=True,ignore=ignore)
     (runtime/'dist').mkdir(exist_ok=True)
-    for name in ('z-coder-debug.apk','z-coder-unsigned.ipa'):
+    for name in ('z-coder.apk','z-coder-apk.properties','z-coder-unsigned.ipa'):
         source=ROOT/'dist'/name;target=runtime/'dist'/name
         if source.is_file() and source.resolve()!=target.resolve():shutil.copy2(source,target)
     target=Path.home()/'Library/LaunchAgents'/f'{LABEL}.plist';target.parent.mkdir(parents=True,exist_ok=True)

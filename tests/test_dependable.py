@@ -1,5 +1,9 @@
 """Phase 1: nothing stalls the desktop, nothing is lost on the way to the phone."""
 import http.client
+import base64
+import hashlib
+import socket
+import ssl
 import json
 from datetime import datetime,timezone
 from http.server import ThreadingHTTPServer
@@ -21,6 +25,7 @@ from companion.events import EventStore
 from companion.health import reachable
 from companion.liveness import alive,announce
 from companion.pairing import PairingAuthority,qr_svg
+from companion.tls import SecureServer,identity
 from companion.push import PushDelivery
 from companion.question_bridge import QuestionBridge
 from companion.server import handler
@@ -86,6 +91,9 @@ class ActivityTests(Temp):
         session={'id':sid,'registry':str(registry)}
         registry.write_text(json.dumps({'sessionId':sid,'pid':os.getpid(),'status':'busy'}));self.assertEqual(app.claude_activity(session),'working')
         registry.write_text(json.dumps({'sessionId':sid,'pid':os.getpid(),'status':'idle'}));self.assertEqual(app.claude_activity(session),'idle')
+        (self.root/'activity').mkdir(exist_ok=True);note=self.root/'activity'/(sid+'.json');note.write_text(json.dumps({'state':'working','updatedAt':time.time()}))
+        registry.write_text(json.dumps({'sessionId':sid,'pid':os.getpid(),'status':'waiting'}));self.assertEqual(app.claude_activity(session),'unknown') # not the older note
+        note.unlink()
         registry.write_text(json.dumps({'sessionId':'other','pid':os.getpid(),'status':'busy'}));self.assertEqual(app.claude_activity(session),'unknown')
 
 
@@ -100,7 +108,7 @@ class PairingTests(Temp):
 class QRTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform=='darwin','Drawn by macOS')
     def test_mac_draws_a_scannable_size_with_finder_squares(self):
-        svg=qr_svg('zcoder-pair:http://192.168.1.4:47931#code=AB2CD3')
+        svg=qr_svg('zcoder-pair:https://192.168.1.4:47932#code=AB2CD3&fp='+'p'*43)
         self.assertTrue(all(corner in svg for corner in ('M4 4h1','M10 4h1','M4 10h1')))
 
 
@@ -119,6 +127,25 @@ class AddressTests(Temp):
         try:
             self.assertEqual(status(f'127.0.0.1:{port}'),200)
             for host in (f'evil.example:{port}',f'192.168.1.9:{port}','127.0.0.1:1','127.0.0.1'):self.assertEqual(status(host),403)
+        finally:server.shutdown();server.server_close()
+
+
+class EncryptionTests(Temp):
+    def test_phones_get_the_pinned_certificate_and_a_silent_client_blocks_nobody(self):
+        certificate,key,fingerprint=identity(self.root);self.assertEqual(identity(self.root)[2],fingerprint);self.assertEqual(key.stat().st_mode&0o777,0o600)
+        self.assertLess(len(ssl.PEM_cert_to_DER_cert(certificate.read_text())),450)  # A named curve; phones refuse the long form.
+        app=App(load_config(self.root),self.root);server=SecureServer(('127.0.0.1',0),handler(app,set(),(1,fingerprint)),certificate,key)
+        threading.Thread(target=server.serve_forever,daemon=True).start();port=server.server_port
+        try:
+            silent=socket.create_connection(('127.0.0.1',port))
+            context=ssl.create_default_context();context.check_hostname=False;context.verify_mode=ssl.CERT_NONE
+            client=http.client.HTTPSConnection('127.0.0.1',port,timeout=3,context=context);client.connect()
+            self.assertEqual(base64.urlsafe_b64encode(hashlib.sha256(client.sock.getpeercert(True)).digest()).decode().rstrip('='),fingerprint)
+            client.request('POST','/api/pairing/invite','{}',{'Authorization':'Bearer '+app.config['token'],'Content-Type':'application/json'});invite=json.loads(client.getresponse().read())
+            self.assertRegex(invite['qrPayload'],r'^zcoder-pair:https://[\d.]+:1#code=[A-Z2-9]{6}&fp='+fingerprint+'$');self.assertTrue(invite['link'].endswith('&fp='+fingerprint))
+            plain=http.client.HTTPConnection('127.0.0.1',port,timeout=3)
+            with self.assertRaises((OSError,http.client.HTTPException)):plain.request('GET','/api/health');plain.getresponse()
+            silent.close();client.close();plain.close()
         finally:server.shutdown();server.server_close()
 
 

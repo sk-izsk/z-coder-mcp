@@ -5,6 +5,7 @@ struct ChatListView: View {
     let store:BridgeStore
     @Binding var selection:String?
     @State private var query=""
+    @State private var searching=false
     @State private var provider="All"
     @State private var hiding:BridgeSession?
     @State private var renaming:BridgeSession?
@@ -51,7 +52,7 @@ struct ChatListView: View {
             if !store.hidden.isEmpty {Button("Restore hidden chats") {store.restore()}.listRowBackground(Color.clear)}
         }
         .listStyle(.plain).scrollContentBackground(.hidden).background(PageBackground())
-        .navigationTitle("Chats").searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:"Search projects and chats")
+        .navigationTitle("Chats").shortcut("Search chats","f") {searching=true}.searchable(text:$query,isPresented:$searching,placement:.navigationBarDrawer(displayMode:.always),prompt:"Search projects and chats")
         .toolbar {
             Toggle("Group by project",systemImage:"folder",isOn:Binding(get:{store.byProject},set:{store.byProject=$0}))
             Button("New chat",systemImage:"square.and.pencil") {starting=true}.keyboardShortcut("n")
@@ -79,12 +80,13 @@ func shortTime(_ epoch:Double) -> String {
 
 private struct ChatRow: View {
     let chat:BridgeSession
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body:some View {
         HStack(alignment:.top,spacing:12) {
             ProviderMark(provider:chat.provider)
             VStack(alignment:.leading,spacing:3) {
                 HStack(alignment:.firstTextBaseline) {
-                    Text(chat.title).font(.headline).fontWeight(chat.unread ? .bold:.medium).lineLimit(1).accessibilityIdentifier("chat-\(chat.key)")
+                    Text(chat.title).font(.headline).fontWeight(chat.unread ? .bold:.medium).lineLimit(typeSize.isAccessibilitySize ? 2:1).accessibilityIdentifier("chat-\(chat.key)")
                     Spacer(minLength:8)
                     Text(shortTime(chat.updatedAt)).font(.caption).foregroundStyle(chat.unread ? Color.iris:.secondary)
                 }

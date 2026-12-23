@@ -20,11 +20,11 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.barcode.common.Barcode
 
-@Composable internal fun ConnectionDialog(dismiss:()->Unit,pair:(String,String)->Unit,connect:(String,Boolean)->Unit) {
+@Composable internal fun ConnectionDialog(dismiss:()->Unit,pair:(String,String,String)->Unit,connect:(String,Boolean)->Unit) {
     val context=LocalContext.current
     var link by remember {mutableStateOf("")};var remember by remember {mutableStateOf(true)};var error by remember {mutableStateOf<String?>(null)}
     var scanning by remember {mutableStateOf(false)}
-    var codeMode by remember {mutableStateOf(false)};var address by remember {mutableStateOf("")};var code by remember {mutableStateOf("")}
+    var codeMode by remember {mutableStateOf(false)};var address by remember {mutableStateOf("")};var code by remember {mutableStateOf("")};var fingerprint by remember {mutableStateOf("")}
     AlertDialog(onDismissRequest=dismiss,title={Text("Connect your Mac")},text={Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
         Text("Scan the QR code on the Mac's pairing page, or enter its details below.")
         Button(onClick={
@@ -35,7 +35,7 @@ import com.google.mlkit.vision.barcode.common.Barcode
                     scanning=false
                     try {
                         val value=barcode.rawValue.orEmpty()
-                        if(value.startsWith("zcoder-pair:")) {val scanned=BridgeCodec.pairingScan(value);address=scanned.address;code=scanned.code;codeMode=true}
+                        if(value.startsWith("zcoder-pair:")) {val scanned=BridgeCodec.pairingScan(value);address=scanned.address.removePrefix("https://");code=scanned.code;fingerprint=scanned.fingerprint;codeMode=true}
                         else {link=BridgeCodec.scannedConnection(value);codeMode=false}
                     }
                     catch (_:Exception) { error="This is not a valid Z Coder connection QR." }
@@ -45,18 +45,19 @@ import com.google.mlkit.vision.barcode.common.Barcode
         },enabled=!scanning,modifier=Modifier.fillMaxWidth()) {Text(if(scanning) "Opening scanner…" else "Scan QR code")}
         TextButton(onClick={codeMode=!codeMode}) {Text(if(codeMode) "Use private connection link" else "Use connection code")}
         if(codeMode) {
-            OutlinedTextField(address,{address=it;error=null},label={Text("Computer address")},placeholder={Text("http://192.168.1.10:47931")},singleLine=true)
+            OutlinedTextField(address,{address=it;fingerprint="";error=null},label={Text("Computer address")},placeholder={Text("192.168.1.10:47932")},singleLine=true)
             OutlinedTextField(code,{code=it.uppercase().filter {c->c.isLetterOrDigit()}.take(6);error=null},label={Text("6-character connection code")},singleLine=true)
             Text("Enter the address shown below your computer's QR. The code expires in five minutes.",style=MaterialTheme.typography.bodySmall)
         } else OutlinedTextField(link,{link=it;error=null},label={Text("Connection link")},visualTransformation=PasswordVisualTransformation(),singleLine=true)
         Row(verticalAlignment=Alignment.CenterVertically) {Checkbox(remember,{remember=it});Text("Remember securely on this device")}
         error?.let {Text(it,color=MaterialTheme.colorScheme.error)}
-    }},confirmButton={TextButton(onClick={try {if(codeMode) {BridgeCodec.pairingAddress(address);pair(address,code)} else {BridgeCodec.connection(link);connect(link,remember)}} catch(failure:Exception) {error=failure.message}},enabled=if(codeMode) address.isNotBlank() && code.length==6 else link.isNotBlank()) {Text("Connect")}},dismissButton={TextButton(onClick=dismiss) {Text("Cancel")}})
+    }},confirmButton={TextButton(onClick={try {if(codeMode) {BridgeCodec.pairingAddress(address);pair(address,code,fingerprint)} else {BridgeCodec.connection(link);connect(link,remember)}} catch(failure:Exception) {error=failure.message}},enabled=if(codeMode) address.isNotBlank() && code.length==6 else link.isNotBlank()) {Text("Connect")}},dismissButton={TextButton(onClick=dismiss) {Text("Cancel")}})
 }
 
-@Composable internal fun Welcome(connect:()->Unit) = Column(Modifier.fillMaxSize().padding(24.dp),verticalArrangement=Arrangement.spacedBy(16.dp,Alignment.CenterVertically)) {
+@Composable internal fun Welcome(error:String?,connect:()->Unit) = Column(Modifier.fillMaxSize().padding(24.dp),verticalArrangement=Arrangement.spacedBy(16.dp,Alignment.CenterVertically)) {
     Text("Connect your Mac",style=MaterialTheme.typography.headlineMedium)
     Quiet("On the Mac, open the Z Coder pairing page and scan its QR code here. Your chats stay on your own computers.")
+    error?.let {Text(it,color=MaterialTheme.colorScheme.error)}
     Button(connect) {Text("Connect a Mac")}
 }
 
@@ -107,7 +108,7 @@ import com.google.mlkit.vision.barcode.common.Barcode
 
 @Composable internal fun ComputerSettings(state:BridgeUiState,model:BridgeViewModel,close:()->Unit) {
     val computer=state.computers.find {it.id==state.selectedComputer} ?: return
-    val health=state.health
+    val health=state.health;val context=LocalContext.current
     var removing by remember {mutableStateOf<ComputerProfile?>(null)}
     var revoking by remember {mutableStateOf<PairedDevice?>(null)}
     LaunchedEffect(state.online,computer.id) {if(state.online) model.loadComputer()}
@@ -117,6 +118,8 @@ import com.google.mlkit.vision.barcode.common.Barcode
             Fact("Companion",if(state.online) "Running${health?.version?.let {", version $it"}.orEmpty()}" else "Not reachable")
             health?.lastScan?.let {Fact("Last looked for new messages",shortTime(it))}
             if((health?.issues ?: 0)>0) Fact("Unreadable chats","${health!!.issues}")
+            val installed=androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(context.packageManager.getPackageInfo(context.packageName,0))
+            if((health?.androidBuild ?: 0)>installed) Button(model::update,Modifier.heightIn(min=48.dp),enabled=!state.updating) {Text(if(state.updating) "Downloading…" else "Update Z Coder")}
             health?.providers?.forEach {(name,provider)->Fact(if(name=="claude") "Claude" else "Codex",listOfNotNull(provider.version,provider.detail).joinToString(". "))}
         }}
         health?.hooks?.takeIf {it.projects.isNotEmpty() || it.missing.isNotEmpty()}?.let {hooks->item {Panel {

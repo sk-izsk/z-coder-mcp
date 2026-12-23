@@ -3,7 +3,7 @@ const token = new URLSearchParams(location.hash.slice(1)).get("key") || sessionS
 if (token) sessionStorage.setItem("mobileKey", token);
 history.replaceState(null, "", location.pathname);
 const input = document.querySelector("#connection");
-input.value = token ? `${location.origin}/#key=${token}` : "";
+input.value = "";
 const status = document.querySelector("#status");
 if (!token) status.textContent = "Open this page from the Mac with: make pair";
 document.querySelector("#open").onclick = () => { if (token) location.href = `zcoder://connect?link=${encodeURIComponent(input.value)}`; };
@@ -12,7 +12,7 @@ document.querySelector("#copy").onclick = async () => {
   try { await navigator.clipboard.writeText(input.value); status.textContent = "Connection link copied."; }
   catch { input.type = "text"; input.select(); status.textContent = document.execCommand("copy") ? "Connection link copied." : "Select and copy the connection link above."; }
 };
-for (const [platform, filename] of [["android", "z-coder-debug.apk"], ["ipad", "z-coder-unsigned.ipa"]]) {
+for (const [platform, filename] of [["android", "z-coder.apk"], ["ipad", "z-coder-unsigned.ipa"]]) {
   document.querySelector(`#${platform}`).onclick = async () => {
     if (!token) return;
     status.textContent = "Preparing download…";
@@ -36,6 +36,7 @@ document.getElementById('generate-code').addEventListener('click',async()=>{
     const invite=await response.json();
     const target=document.getElementById('pair-qr');target.replaceChildren();
     if(invite.qrSvg) {const blob=new Blob([invite.qrSvg],{type:'image/svg+xml'});const url=URL.createObjectURL(blob);const image=new Image();image.alt='Single-use pairing QR';image.width=260;image.height=260;image.onload=()=>URL.revokeObjectURL(url);image.src=url;target.append(image);}
+    input.value=invite.link;
     document.getElementById('pair-code').textContent=invite.code;
     document.getElementById('pair-address').textContent='Address: '+invite.address;
     clearInterval(expiryTimer);
