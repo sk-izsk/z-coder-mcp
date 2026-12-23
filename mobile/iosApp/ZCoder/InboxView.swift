@@ -39,7 +39,7 @@ struct InboxView: View {
                                 ProviderMark(provider:row.event.provider)
                                 VStack(alignment:.leading,spacing:3) {
                                     HStack(alignment:.firstTextBaseline) {Text(row.event.title).font(.subheadline.weight(.semibold)).lineLimit(1);Spacer(minLength:8);Text(shortTime(row.event.createdAt)).font(.caption).foregroundStyle(.secondary)}
-                                    Text(failed ? "Stopped with an error":row.event.preview.isEmpty ? "Finished":row.event.preview).font(.subheadline).foregroundStyle(failed ? Color.red:.secondary).lineLimit(2)
+                                    Text(failed ? "Stopped with an error":row.event.preview.isEmpty ? "Finished":row.event.preview).font(.subheadline).foregroundStyle(failed ? Color.danger:.secondary).lineLimit(2)
                                     Text(place(row.computer,row.event.project)).font(.caption).foregroundStyle(Color.iris)
                                 }
                             }.multilineTextAlignment(.leading).padding(.vertical,4).contentShape(.rect)
@@ -81,7 +81,7 @@ struct RequestCard: View {
             else {ChoicesBody(request:request,enabled:request.canResolve && !busy,submit:submit)}
             if !request.canResolve {Text("Answer this one in the desktop app.").font(.footnote).foregroundStyle(.secondary)}
             else if let expires=request.expiresAt {Text("Goes back to the Mac at \(shortTime(expires.doubleValue)) if you don’t answer.").font(.footnote).foregroundStyle(.secondary)}
-        }.panel(needsYou:true).id(request.id)
+        }.foregroundStyle(Color.primary,Color.needsYouNote).panel(needsYou:true).id(request.id)
     }
 }
 
@@ -103,12 +103,12 @@ private struct ApprovalBody: View {
         }
         if !approval.input.isEmpty {Button(full ? "Show less":"Show the full request") {full.toggle()}.font(.subheadline)}
         if !approval.folder.isEmpty {Text("In \(approval.folder)").font(.footnote).foregroundStyle(.secondary)}
-        Text(approval.riskLabel).font(.subheadline.weight(.semibold)).foregroundStyle(approval.risk=="high" ? Color.red:.primary)
-        if denying {TextField("What should it do instead? (optional)",text:$reason,axis:.vertical).lineLimit(1...4).textFieldStyle(.roundedBorder)}
+        Text(approval.riskLabel).font(.subheadline.weight(.semibold)).foregroundStyle(approval.risk=="high" ? Color.danger:.primary)
+        if denying {TextField("What should it do instead? (optional)",text:$reason,axis:.vertical).lineLimit(1...4).padding(12).background(Color.panel,in:.rect(cornerRadius:14))}
         HStack(spacing:12) {
-            Button {if denying {submit([question:["Deny"]],[question:reason])} else {denying=true}} label: {Text("Deny").frame(maxWidth:.infinity,minHeight:32)}.buttonStyle(.bordered).disabled(!enabled)
+            Button {if denying {submit([question:["Deny"]],[question:reason])} else {denying=true}} label: {Text("Deny").fontWeight(.medium).frame(maxWidth:.infinity)}.buttonStyle(CardChoice()).disabled(!enabled)
             if denying {Button {denying=false} label: {Text("Cancel").frame(maxWidth:.infinity,minHeight:32)}.buttonStyle(.borderless)}
-            else {Button {if approval.risk=="high" {confirming=true} else {allow()}} label: {Text("Allow once").frame(maxWidth:.infinity,minHeight:32)}.buttonStyle(.borderedProminent).disabled(!enabled)}
+            else {Button {if approval.risk=="high" {confirming=true} else {allow()}} label: {Text("Allow once").fontWeight(.medium).frame(maxWidth:.infinity,minHeight:34)}.buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius:14)).disabled(!enabled)}
         }.confirmationDialog("Allow this once?",isPresented:$confirming,titleVisibility:.visible) {Button("Allow once",role:.destructive,action:allow)} message: {Text(approval.riskLabel)}
     }
     private func allow() {submit([question:["Allow once"]],[:])}
@@ -131,17 +131,17 @@ private struct ChoicesBody: View {
                     else {picked[question.text]=[option];written[question.text]=nil}
                 } label: {
                     HStack {
-                        Image(systemName:selected ? "checkmark.circle.fill":"circle")
+                        Image(systemName:selected ? "checkmark.circle.fill":"circle").foregroundStyle(Color.iris)
                         VStack(alignment:.leading,spacing:4) {Text(option);if let detail=question.descriptions[option],!detail.isEmpty {Text(detail).font(.caption).foregroundStyle(.secondary)}}.multilineTextAlignment(.leading)
                         Spacer()
-                    }.padding(10)
-                }.buttonStyle(.bordered).disabled(!enabled).accessibilityAddTraits(selected ? .isSelected:[])
+                    }
+                }.buttonStyle(CardChoice(selected:selected)).disabled(!enabled).accessibilityAddTraits(selected ? .isSelected:[])
             }
             if request.allowText && request.canResolve {
                 TextField(question.options.isEmpty ? "Your answer":"Or answer in your own words",text:Binding(get:{written[question.text] ?? ""},set:{value in
                     written[question.text]=String(value.prefix(4000))
                     if !question.multiSelect && !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {picked[question.text]=nil}
-                }),axis:.vertical).lineLimit(1...5).textFieldStyle(.roundedBorder).disabled(!enabled)
+                }),axis:.vertical).lineLimit(1...5).padding(12).background(Color.panel,in:.rect(cornerRadius:14)).disabled(!enabled)
             }
         }
         if request.canResolve {

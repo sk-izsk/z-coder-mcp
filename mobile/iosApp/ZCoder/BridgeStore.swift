@@ -82,6 +82,10 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
     var focus:Int64?
     var hits:[MessageHit]=[]
     var changes:ProjectChanges?
+    var launch:LaunchOptions?
+    var starting=false
+    var startNote:String?
+    @ObservationIgnored private var launchCommand=(asked:[String](),id:"")
     var byProject=UserDefaults.standard.bool(forKey:"byProject") {didSet {UserDefaults.standard.set(byProject,forKey:"byProject")}}
     /// shortcut: saved prompts live on this device; move them to the Mac if they should follow the user.
     var prompts=UserDefaults.standard.stringArray(forKey:"prompts") ?? [] {didSet {UserDefaults.standard.set(prompts,forKey:"prompts")}}
@@ -356,6 +360,29 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
         guard let (data,response)=try? await session.data(for:request,delegate:redirects),(response as? HTTPURLResponse)?.statusCode==200,data.count<=10*1024*1024,
               let image=await UIImage(data:data)?.byPreparingThumbnail(ofSize:CGSize(width:1600,height:1600)) else {return nil}
         images.setObject(image,forKey:(key+path) as NSString,cost:Int(image.size.width*image.size.height*4));return image
+    }
+    func loadLaunch() async {
+        guard let connection else {return};launch=nil;startNote=nil
+        do {launch=try BridgeCodec.shared.launchOptions(value:try await request(connection,"/api/launch"))} catch {startNote="Couldn’t ask the Mac what it can start. Check the connection."}
+    }
+    /// The new chat's key. Asking again with the same choices reuses the same ID, so the Mac never starts the chat twice.
+    func start(_ provider:String,_ project:String,_ text:String,_ model:String,_ effort:String) async -> String? {
+        guard let connection,!starting else {return nil}
+        let asked=[provider,project,text,model,effort];if launchCommand.asked != asked {launchCommand=(asked,UUID().uuidString)}
+        starting=true;startNote=nil;defer {starting=false}
+        do {
+            let receipt=try BridgeCodec.shared.receipt(value:try await request(connection,"/api/launch",body:BridgeCodec.shared.launch(provider:provider,project:project,text:text,model:model,effort:effort,commandId:launchCommand.id)))
+            if receipt.status != "unknown" {launchCommand=([],"")}
+            if receipt.status=="started",let key=receipt.sessionKey {_=await refresh();return key}
+            startNote=receipt.message ?? receipt.displayText
+        } catch {startNote=(error as? BridgeHTTPError)?.message ?? "No answer from the Mac. Press Start again; it will not start twice."}
+        return nil
+    }
+    func stop(_ key:String) async {
+        guard let connection else {return}
+        let note:String
+        do {_=try await request(connection,"/api/sessions/\(key)/stop",body:"{}");note="Stopped."} catch {note=(error as? BridgeHTTPError)?.message ?? "Couldn’t confirm that it stopped. Check the connection."}
+        if activeKey==key {delivery=note};_=await refresh();await refreshHistory()
     }
     func loadChanges(_ key:String) async {
         guard let connection else {return}

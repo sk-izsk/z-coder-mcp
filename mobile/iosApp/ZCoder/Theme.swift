@@ -14,6 +14,9 @@ extension Color {
     static let mine=pair(0xE0E4FF,0x242D78)
     static let needsYou=pair(0x875100,0xF2A93B)
     static let needsYouFill=pair(0xFFEBC7,0x3A2806)
+    /// Small text on the marigold card.
+    static let needsYouNote=pair(0x6B4A14,0xD6BC8C)
+    static let danger=pair(0xB3261E,0xFF9B94)
     static let online=pair(0x237A52,0x4CC38A)
 }
 
@@ -28,6 +31,17 @@ extension View {
         padding(16).frame(maxWidth:.infinity,alignment:.leading)
             .background(needsYou ? Color.needsYouFill:.panel,in:.rect(cornerRadius:20))
             .overlay {if needsYou {RoundedRectangle(cornerRadius:20).strokeBorder(Color.needsYou.opacity(0.5))}}
+    }
+}
+
+/// A plain choice on the marigold card, where the system's tinted grey turns muddy.
+struct CardChoice:ButtonStyle {
+    var selected=false
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration:Configuration) -> some View {
+        configuration.label.padding(.horizontal,14).padding(.vertical,8).frame(minHeight:48).background(Color.panel,in:.rect(cornerRadius:14))
+            .overlay {if selected {RoundedRectangle(cornerRadius:14).strokeBorder(Color.iris,lineWidth:2)}}
+            .contentShape(.rect(cornerRadius:14)).opacity(!enabled ? 0.5:configuration.isPressed ? 0.7:1)
     }
 }
 

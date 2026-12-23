@@ -145,6 +145,7 @@ data class BridgeUiState(
     val activeKey: String? = null, val history: BridgeHistory? = null,
     val steps:List<BridgeStep> = emptyList(),val focus:Long?=null,val hits:List<MessageHit> = emptyList(),val changes:ProjectChanges?=null,
     val byProject:Boolean=false,val prompts:List<String> = emptyList(),val share:SharedDraft?=null,
+    val launch:LaunchOptions?=null,val starting:Boolean=false,val startNote:String?=null,
     val messages: List<BridgeMessage> = emptyList(), val nextBefore: Long? = null,
     val loadingHistory: Boolean = false, val sending: Boolean = false, val delivery: String? = null,
     val hidden: Set<String> = emptySet(), val drafts: Map<String, String> = emptyMap(),
@@ -590,6 +591,40 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             val next=try {BridgeCodec.changes(call(current,"/api/sessions/$key/changes"))} catch(cancel:CancellationException) {throw cancel}
                 catch(error:Exception) {ProjectChanges(false,(error as? BridgeHttpError)?.message ?: "Couldn’t load the changed files. Check the connection.")}
             if(mutable.value.activeKey==key) mutable.value=mutable.value.copy(changes=next)
+        }
+    }
+    fun loadLaunch() {
+        val current=connection ?: return
+        mutable.value=mutable.value.copy(launch=null,startNote=null)
+        viewModelScope.launch {
+            try {mutable.value=mutable.value.copy(launch=BridgeCodec.launchOptions(call(current,"/api/launch")))}
+            catch(cancel:CancellationException) {throw cancel} catch(_:Exception) {mutable.value=mutable.value.copy(startNote="Couldn’t ask the Mac what it can start. Check the connection.")}
+        }
+    }
+    /** Asking again with the same choices reuses the same ID, so the Mac never starts the chat twice. */
+    private var launchCommand=Pair(emptyList<String>(),"")
+    fun start(provider:String,project:String,text:String,model:String,effort:String,done:()->Unit) {
+        val current=connection ?: return;if(mutable.value.starting) return
+        val asked=listOf(provider,project,text.trim(),model,effort)
+        if(launchCommand.first!=asked) launchCommand=asked to UUID.randomUUID().toString()
+        mutable.value=mutable.value.copy(starting=true,startNote=null)
+        viewModelScope.launch {
+            val note=try {
+                val receipt=BridgeCodec.receipt(call(current,"/api/launch",BridgeCodec.launch(provider,project,text,model,effort,launchCommand.second)))
+                if(receipt.status!="unknown") launchCommand=Pair(emptyList(),"")
+                if(receipt.status=="started") {refresh();receipt.sessionKey?.let(::select);done();null} else receipt.message ?: receipt.displayText
+            } catch(cancel:CancellationException) {throw cancel}
+            catch(error:Exception) {(error as? BridgeHttpError)?.message ?: "No answer from the Mac. Press Start again; it will not start twice."}
+            mutable.value=mutable.value.copy(starting=false,startNote=note)
+        }
+    }
+    fun stop(key:String) {
+        val current=connection ?: return
+        viewModelScope.launch {
+            val note=try {call(current,"/api/sessions/$key/stop","{}");"Stopped."} catch(cancel:CancellationException) {throw cancel}
+                catch(error:Exception) {(error as? BridgeHttpError)?.message ?: "Couldn’t confirm that it stopped. Check the connection."}
+            if(mutable.value.activeKey==key) mutable.value=mutable.value.copy(delivery=note)
+            refresh();refreshHistory()
         }
     }
     fun groupByProject(on:Boolean) {prefs.edit().putBoolean("byProject",on).apply();mutable.value=mutable.value.copy(byProject=on)}

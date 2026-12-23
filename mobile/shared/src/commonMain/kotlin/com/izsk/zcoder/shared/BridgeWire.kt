@@ -16,7 +16,7 @@ class BridgeConnection(val baseUrl: String, val token: String) {
 @Serializable data class BridgeComputer(val id: String, val name: String)
 @Serializable data class BridgeCapabilities(
     val readMessages: Boolean = false, val sendMessage: Boolean = false,
-    val resolveStructuredQuestion: Boolean = false, val answerApproval: Boolean = false,
+    val resolveStructuredQuestion: Boolean = false, val answerApproval: Boolean = false, val stop: Boolean = false,
 )
 @Serializable data class BridgeSession(
     val key: String, val id: String, val computerId: String, val provider: String,
@@ -62,7 +62,7 @@ class BridgeConnection(val baseUrl: String, val token: String) {
 /** Something the assistant did after the message with sequence `after`. */
 @Serializable data class BridgeStep(val id:String,val kind:String,val title:String="",val detail:String="",val status:String="done",
     val passed:Int?=null,val failed:Int?=null,val result:String="",val after:Long=0) {
-    val verb:String get()=when(kind) {"command"->if(status=="running") "Running" else "Ran";"edit"->"Edited";"read"->"Read";"search"->"Searched for";"web"->"Looked up";else->"Used"}
+    val verb:String get()=when(kind) {"command"->if(status=="running") "Running" else "Ran";"edit"->"Edited";"read"->"Read";"search"->"Searched for";"web"->"Looked up";"error"->"Stopped with an error:";else->"Used"}
 }
 @Serializable data class MessageHit(val sessionKey:String,val provider:String,val title:String,val project:String="",val sequence:Long,val role:String="",val timestamp:String?=null,val snippet:String="")
 @Serializable private data class HitList(val results:List<MessageHit>)
@@ -70,16 +70,23 @@ class BridgeConnection(val baseUrl: String, val token: String) {
 @Serializable data class ProjectChanges(val available:Boolean,val reason:String="",val branch:String="",val files:List<ChangedFile> = emptyList(),val truncated:Boolean=false)
 @Serializable data class BridgeReceipt(
     val status: String, val commandId: String? = null, val deliveryConfirmed: Boolean = false,
-    val message: String? = null, val requestId: String? = null,
+    val message: String? = null, val requestId: String? = null, val sessionKey: String? = null,
 ) {
     val displayText: String get() = when (status) {
         "queued" -> "Queued on your Mac. The desktop chat must be open to continue."
-        "sent_to_inbox" -> "Submitted to Claude. Waiting for its reply."
+        "sent_to_inbox" -> "Sent. Waiting for the reply."
         "answer_submitted" -> "Answer submitted. Waiting for the assistant to continue."
+        "started" -> "Started on your Mac."
         "rejected" -> message ?: "The desktop rejected this message."
         else -> "Delivery is uncertain. Check the conversation before sending again."
     }
 }
+@Serializable data class LaunchProject(val path:String,val name:String)
+@Serializable data class LaunchModel(val id:String,val name:String,val efforts:List<String> = emptyList())
+@Serializable data class LaunchOptions(val projects:List<LaunchProject> = emptyList(),val claude:List<LaunchModel> = emptyList(),val codex:List<LaunchModel> = emptyList()) {
+    fun models(provider:String):List<LaunchModel> = if(provider=="claude") claude else codex
+}
+@Serializable private data class LaunchCommand(val provider:String,val project:String,val text:String,val model:String?,val effort:String?,val commandId:String)
 @Serializable private data class SendCommand(val text: String, val commandId: String, val attachments:List<String> = emptyList())
 @Serializable private data class AnswerCommand(val answers: Map<String, List<String>>, val text:Map<String,String> = emptyMap())
 @Serializable private data class ReadCommand(val sequence: Long)
@@ -182,8 +189,14 @@ object BridgeCodec {
         by["read"]?.let {parts+="read "+count(it.distinctBy {s->s.title}.size,"file","files")};by["search"]?.let {parts+="searched "+count(it.size,"time","times")}
         by["web"]?.let {parts+="looked up "+count(it.size,"page","pages")};by["tool"]?.let {parts+="used "+count(it.size,"tool","tools")}
         val tests=steps.lastOrNull {it.passed!=null}?.let {if((it.failed ?: 0)>0) " ${count(it.failed!!,"test","tests")} failed." else " ${count(it.passed!!,"test","tests")} passed."}.orEmpty()
-        return parts.joinToString(", ").replaceFirstChar {it.uppercase()}+"."+tests
+        val error=if("error" in by) " Stopped with an error." else ""
+        return ((if(parts.isEmpty()) "" else parts.joinToString(", ").replaceFirstChar {it.uppercase()}+".")+tests+error).trim()
     }
+    @Throws(Exception::class) fun launchOptions(value:String):LaunchOptions = json.decodeFromString(value)
+    /** An empty model or effort means the provider's own default. */
+    fun launch(provider:String,project:String,text:String,model:String,effort:String,commandId:String):String =
+        json.encodeToString(LaunchCommand(provider,project,text.trim(),model.ifEmpty {null},effort.ifEmpty {null},commandId))
+    fun effortName(value:String):String = when(value) {"xhigh"->"Extra high";else->value.replaceFirstChar {it.uppercase()}}
     @Throws(Exception::class) fun inbox(value:String):BridgeInbox = json.decodeFromString(value)
     fun read(sequence: Long): String = json.encodeToString(ReadCommand(sequence))
     fun visibility(hidden: Boolean): String = json.encodeToString(VisibilityCommand(hidden))

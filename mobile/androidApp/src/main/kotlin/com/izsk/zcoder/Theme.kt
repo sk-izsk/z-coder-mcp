@@ -35,7 +35,7 @@ private val dark = darkColorScheme(
     surfaceContainerHigh=Color(0xFF1B1E2C),surfaceContainerHighest=Color(0xFF232738),outline=Color(0xFF7B819C),outlineVariant=Color(0xFF2B2F42),
     error=Color(0xFFFF9B94),
 )
-internal val Color.Companion.Online get() = Color(0xFF2E9E6B)
+internal val Color.Companion.Online:Color @Composable get() = if(isSystemInDarkTheme()) Color(0xFF4CC38A) else Color(0xFF237A52)
 
 @Composable internal fun ZCoderTheme(content:@Composable ()->Unit) =
     MaterialTheme(colorScheme=if(isSystemInDarkTheme()) dark else light,content=content)

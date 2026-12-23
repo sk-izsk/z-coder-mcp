@@ -350,7 +350,7 @@ class Catalog:
                 return
             if row.get("type")=="event_msg" and payload.get("type") in ("task_started","task_complete","turn_aborted","error"):
                 activity={"state":"working" if payload["type"]=="task_started" else "idle","observedAt":row.get("timestamp"),
-                    "outcome":{"task_complete":"done","error":"failed"}.get(payload["type"])}
+                    "outcome":"failed" if payload.get("error") else {"task_complete":"done","error":"failed"}.get(payload["type"])}
                 db.execute("INSERT INTO telemetry VALUES(?,?,?,?) ON CONFLICT(provider,session,request) DO UPDATE SET payload=excluded.payload",(source.provider,source.session_id,"activity",json.dumps(activity)))
             if row.get("type") == "turn_context" and payload.get("model"):
                 db.execute("UPDATE sessions SET model=? WHERE provider=? AND id=?", (str(payload["model"]), source.provider, source.session_id))

@@ -9,6 +9,7 @@ struct ChatListView: View {
     @State private var hiding:BridgeSession?
     @State private var renaming:BridgeSession?
     @State private var name=""
+    @State private var starting=false
     private var chats:[BridgeSession] {
         BridgeCodec.shared.search(sessions:store.snapshot?.sessions ?? [],query:query,provider:provider).filter {!store.hidden.contains("\($0.computerId):\($0.key)")}
     }
@@ -51,7 +52,11 @@ struct ChatListView: View {
         }
         .listStyle(.plain).scrollContentBackground(.hidden).background(PageBackground())
         .navigationTitle("Chats").searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:"Search projects and chats")
-        .toolbar {Toggle("Group by project",systemImage:"folder",isOn:Binding(get:{store.byProject},set:{store.byProject=$0}))}
+        .toolbar {
+            Toggle("Group by project",systemImage:"folder",isOn:Binding(get:{store.byProject},set:{store.byProject=$0}))
+            Button("New chat",systemImage:"square.and.pencil") {starting=true}.keyboardShortcut("n")
+        }
+        .sheet(isPresented:$starting) {NewChatView(store:store) {selection=$0}}
         .alert("Rename chat",isPresented:Binding(get:{renaming != nil},set:{if !$0 {renaming=nil}})) {
             TextField("Name",text:$name)
             Button("Rename") {if let key=renaming?.key {let title=String(name.trimmingCharacters(in:.whitespacesAndNewlines).prefix(120));if !title.isEmpty {Task {await store.setChat(key,"title",title)}}}}

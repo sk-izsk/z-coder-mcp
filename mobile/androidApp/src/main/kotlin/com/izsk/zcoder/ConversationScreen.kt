@@ -41,6 +41,9 @@ import kotlinx.coroutines.flow.debounce
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri->uri?.let(model::attach)}
     val files=model.filesFor(chat.key)
     val listState=rememberLazyListState();var followLatest by remember(chat.key) {mutableStateOf(state.focus==null)}
+    var stopping by remember(chat.key) {mutableStateOf(false)}
+    if(stopping) AlertDialog({stopping=false},title={Text("Stop this chat?")},text={Text(if(chat.provider=="claude") "Changes it already made stay. To carry on later, open the chat in Claude Code on the Mac." else "Changes it already made stay. You can send another message to carry on.")},
+        confirmButton={TextButton({stopping=false;model.stop(chat.key)}) {Text("Stop",color=MaterialTheme.colorScheme.error)}},dismissButton={TextButton({stopping=false}) {Text("Keep going")}})
     val currentMessages by rememberUpdatedState(state.messages)
     // Activity sits under the message it followed.
     val timeline=remember(state.messages,state.steps,state.nextBefore) {
@@ -91,7 +94,11 @@ import kotlinx.coroutines.flow.debounce
                 }
             }
             state.history?.questions?.forEach {request -> item(key="question:${request.id}") {RequestCard(request,request.id in state.answering) {answers,text->model.respond(state.selectedComputer.orEmpty(),chat.key,request.id,answers,text)}}}
-            if(working) item(key="typing") {TypingBubble(chat.providerName)}
+            if(working) item(key="typing") {Row(verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                TypingBubble(chat.providerName)
+                if(chat.capabilities.stop) TextButton({stopping=true}) {Glyph(R.drawable.ic_stop);Text("Stop",Modifier.padding(start=4.dp))}
+                else Quiet(if(chat.provider=="claude") "Send a message to redirect it. Stop it in the desktop app." else "Stop it in the Codex app on your Mac.",Modifier.weight(1f))
+            }}
             state.historyError?.let {item {Text(it,color=MaterialTheme.colorScheme.error)}}
             item(key="conversationBottom") {Spacer(Modifier.height(1.dp))}
         }

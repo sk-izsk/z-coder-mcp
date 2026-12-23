@@ -9,6 +9,7 @@ struct ChatView: View {
     @State private var pickingFile=false
     @State private var showingDetails=false
     @State private var showingChanges=false
+    @State private var stopping=false
     @State private var reconnect=false
     @State private var scrollRevision=0
     @FocusState private var composerFocused:Bool
@@ -40,15 +41,21 @@ struct ChatView: View {
                             else {ActivityView(steps:row.steps,working:working && row.id==rows.last?.id)}
                         }
                         ForEach(store.history?.questions ?? [],id:\.id) {request in RequestCard(request:request,busy:store.answering.contains(request.id)) {answers,text in Task {await store.respond(store.selectedComputer ?? "",chat.key,request.id,answers,text)}}}
-                        if working {TypingBubble(provider:chat.providerName).id("typing")}
-                        if let error=store.historyError {Text(error).foregroundStyle(.red).font(.footnote)}
+                        if working {
+                            HStack(alignment:.bottom,spacing:12) {
+                                TypingBubble(provider:chat.providerName)
+                                if chat.capabilities.stop {Button("Stop",systemImage:"stop.fill") {stopping=true}.buttonStyle(.bordered).tint(.danger)}
+                                else {Text(chat.provider=="claude" ? "Send a message to redirect it. Stop it in the desktop app.":"Stop it in the Codex app on your Mac.").font(.footnote).foregroundStyle(.secondary)}
+                            }.id("typing")
+                        }
+                        if let error=store.historyError {Text(error).foregroundStyle(Color.danger).font(.footnote)}
                         Color.clear.frame(height:1).id("conversationBottom")
                     }.scrollTargetLayout().padding(18).frame(maxWidth:820).frame(maxWidth:.infinity)
                 }
                 .onChange(of:composerFocused) {_,focused in if focused && followLatest {scrollRevision += 1}}
                 .overlay(alignment:.bottomTrailing) {
                     if !followLatest || store.viewingEarlier || store.hasNewer {
-                        Button("Latest",systemImage:"arrow.down") {followLatest=true;Task {await store.latest();scrollRevision += 1}}.buttonStyle(.bordered).padding()
+                        Button("Latest",systemImage:"arrow.down") {followLatest=true;Task {await store.latest();scrollRevision += 1}}.padding(.horizontal,14).frame(minHeight:44).background(Color.panel,in:.capsule).overlay {Capsule().strokeBorder(Color.iris.opacity(0.4))}.padding()
                     }
                 }
             }
@@ -76,7 +83,7 @@ struct ChatView: View {
                     Button("I checked the chat") {store.acknowledgeUncertain(chat)}.font(.caption)
                 }
                 if !chat.capabilities.sendMessage || pendingQuestion {
-                    Text(pendingQuestion ? "Answer the pending question before sending another message.":chat.statusDetail).font(.footnote).foregroundStyle(.secondary).padding()
+                    Text(pendingQuestion ? "Answer the pending question before sending another message.":chat.statusDetail).font(.footnote).foregroundStyle(.secondary).padding().frame(maxWidth:.infinity).background(Color.page)
                 } else {
                     HStack(alignment:.bottom,spacing:12) {
                         let draft=store.draftFor(chat.key).trimmingCharacters(in:.whitespacesAndNewlines)
@@ -97,6 +104,9 @@ struct ChatView: View {
                     }.padding(.horizontal,16).padding(.vertical,8).composerSurface().padding(.horizontal,14).padding(.bottom,8)
                 }
             }}
+        }
+        .confirmationDialog("Stop this chat?",isPresented:$stopping,titleVisibility:.visible) {Button("Stop",role:.destructive) {Task {await store.stop(chat.key)}}} message: {
+            Text(chat.provider=="claude" ? "Changes it already made stay. To carry on later, open the chat in Claude Code on the Mac.":"Changes it already made stay. You can send another message to carry on.")
         }
         .fileImporter(isPresented:$pickingFile,allowedContentTypes:[.item],allowsMultipleSelection:false) {result in
             if case .success(let urls)=result,let url=urls.first {Task {await store.attach(url)}}

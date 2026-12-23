@@ -92,13 +92,13 @@ struct ActivityView: View {
                 VStack(alignment:.leading,spacing:2) {
                     Text("\(step.verb) \(step.title)").font(.subheadline)
                     if !step.detail.isEmpty && step.detail != step.title {Text(step.detail).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(8).textSelection(.enabled)}
-                    if let passed=step.passed {Text(failed(step)>0 ? "\(failed(step)) failed, \(passed) passed":"\(passed) passed").font(.caption).foregroundStyle(failed(step)>0 ? Color.red:.secondary)}
-                    else if step.status=="failed" {Text("Failed").font(.caption).foregroundStyle(.red)}
-                    if !step.result.isEmpty {Text(step.result).font(.caption.monospaced()).foregroundStyle(.red).lineLimit(8)}
+                    if let passed=step.passed {Text(failed(step)>0 ? "\(failed(step)) failed, \(passed) passed":"\(passed) passed").font(.caption).foregroundStyle(failed(step)>0 ? Color.danger:.secondary)}
+                    else if step.status=="failed" {Text("Failed").font(.caption).foregroundStyle(Color.danger)}
+                    if !step.result.isEmpty {Text(step.result).font(.caption.monospaced()).foregroundStyle(Color.danger).lineLimit(8)}
                 }
             }}.frame(maxWidth:.infinity,alignment:.leading).padding(.top,8)
         } label: {
-            Text(running.map {"\($0.verb) \($0.title)"} ?? BridgeCodec.shared.stepSummary(steps:steps)).font(.subheadline).foregroundStyle(failing ? Color.red:.secondary).lineLimit(2).multilineTextAlignment(.leading).frame(minHeight:44)
+            Text(running.map {"\($0.verb) \($0.title)"} ?? BridgeCodec.shared.stepSummary(steps:steps)).font(.subheadline).foregroundStyle(failing ? Color.danger:.secondary).lineLimit(2).multilineTextAlignment(.leading).frame(minHeight:44)
         }.padding(.horizontal,12)
     }
 }
@@ -114,7 +114,7 @@ struct ChangesView: View {
                     DisclosureGroup {
                         if !file.note.isEmpty || file.diff.isEmpty {Text(file.note.isEmpty ? "No text changes to show.":file.note).font(.footnote).foregroundStyle(.secondary)}
                         else {ScrollView(.horizontal) {LazyVStack(alignment:.leading,spacing:0) {ForEach(Array(file.diff.components(separatedBy:"\n").enumerated()),id:\.offset) {_,line in
-                            Text(line.isEmpty ? " ":line).font(.caption.monospaced()).fixedSize().foregroundStyle(line.hasPrefix("+") ? Color.online:line.hasPrefix("-") ? .red:line.hasPrefix("@@") ? .iris:.primary)
+                            Text(line.isEmpty ? " ":line).font(.caption.monospaced()).fixedSize().foregroundStyle(line.hasPrefix("+") ? Color.online:line.hasPrefix("-") ? .danger:line.hasPrefix("@@") ? .iris:.primary)
                         }}}.textSelection(.enabled)}
                     } label: {
                         HStack {
@@ -124,7 +124,7 @@ struct ChangesView: View {
                             }
                             Spacer()
                             if file.added>0 {Text("+\(file.added)").foregroundStyle(Color.online)}
-                            if file.removed>0 {Text("−\(file.removed)").foregroundStyle(.red)}
+                            if file.removed>0 {Text("−\(file.removed)").foregroundStyle(Color.danger)}
                         }.font(.subheadline.monospacedDigit())
                     }
                 }

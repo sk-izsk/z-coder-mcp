@@ -60,6 +60,7 @@ internal enum class Tab(val label:String,val icon:Int) {Inbox("Inbox",R.drawable
     var tab by rememberSaveable {mutableStateOf(Tab.Inbox)}
     var details by rememberSaveable {mutableStateOf(false)}
     var changes by rememberSaveable {mutableStateOf(false)}
+    var starting by rememberSaveable {mutableStateOf(false)}
     var setup by rememberSaveable {mutableStateOf(false)}
     var settings by rememberSaveable {mutableStateOf(false)}
     LaunchedEffect(incomingLink) {incomingLink?.let {model.connect(it,true);consumeLink()}}
@@ -109,6 +110,7 @@ internal enum class Tab(val label:String,val icon:Int) {Inbox("Inbox",R.drawable
                     actions={
                         if(open && !inside) GlyphButton(R.drawable.ic_changes,"Changed files") {changes=true}
                         if(open && !inside) GlyphButton(R.drawable.ic_info,"Chat details") {details=true;model.loadDetails()}
+                        if(tab==Tab.Chats && state.online && (!open || wide)) GlyphButton(R.drawable.ic_add,"New chat") {starting=true}
                         if(tab==Tab.Computers) GlyphButton(R.drawable.ic_add,"Add a computer") {setup=true}
                     },
                     colors=TopAppBarDefaults.topAppBarColors(containerColor=MaterialTheme.colorScheme.background))},
@@ -139,5 +141,6 @@ internal enum class Tab(val label:String,val icon:Int) {Inbox("Inbox",R.drawable
             }}
         }
     }
+    if(starting) NewChat(state,model) {starting=false}
     if(setup) ConnectionDialog({setup=false},{address,code->model.pair(address,code);setup=false}) {link,remember->model.connect(link,remember);setup=false}
 }

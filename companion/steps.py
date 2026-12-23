@@ -66,6 +66,8 @@ def extract(provider,row,sid):
     at=row.get('timestamp')
     if provider=='codex':
         payload=row.get('payload') if isinstance(row.get('payload'),dict) else {}
+        if payload.get('type')=='task_complete' and isinstance(payload.get('error'),dict) and payload.get('turn_id'):
+            return [_step(payload['turn_id'],'error',payload['error'].get('message') or 'Unknown error',status='failed',at=at)],[]
         item=payload.get('item') if payload.get('type')=='item_completed' else None
         step=_codex(item,at) if isinstance(item,dict) else None
         return ([step] if step else []),[]

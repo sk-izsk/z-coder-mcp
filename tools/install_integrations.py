@@ -32,6 +32,9 @@ def install_claude(project):
         groups=hooks.setdefault(event,[])
         if not any(g.get('matcher')==matcher and any(h.get('command')==script for h in g.get('hooks',[])) for g in groups):
             groups.append({'matcher':matcher,'hooks':[{'type':'command','command':script,'timeout':timeout}]})
+    # Installing it here is the approval; otherwise Claude stops to ask about it in every new chat.
+    trusted=data.setdefault('enabledMcpjsonServers',[])
+    if 'zcoder-human-questions' not in trusted:trusted.append('zcoder-human-questions')
     target.write_text(json.dumps(data,indent=2));target.chmod(0o600)
     # Generated local MCP configuration, excluded from Git because paths are machine-specific.
     mcp=project/'.mcp.json';data=json.loads(mcp.read_text()) if mcp.exists() else {}

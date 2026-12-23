@@ -199,6 +199,8 @@ def handler(app, allowed_hosts):
                 if set(query) != {"query"} or len(query["query"]) != 1: raise Problem(400, "Enter a word to search for.")
                 try: return self.respond(200, {"results": app.runtime.catalog.search(query["query"][0], device)})
                 except ValueError as error: raise Problem(400, str(error))
+            if path == "/api/launch" and self.command in ("GET", "POST") and not parsed.query:
+                return self.respond(200, app.options() if self.command == "GET" else app.launch(self.body()))
             if path == "/api/usage" and self.command == "GET":
                 return self.respond(200, load_usage(app.directory / "account-usage.json"))
             if path in ("/api/downloads/android", "/api/downloads/ipad") and self.command == "GET" and not parsed.query:
@@ -212,6 +214,8 @@ def handler(app, allowed_hosts):
                 found = app.list_sessions(device=device, only=parts[3].split(":", 1))["sessions"] if ":" in parts[3] else []
                 if not found: raise Problem(404, "Conversation not found on this computer.")
                 return self.respond(200, found[0])
+            if len(parts) == 5 and parts[1:3] == ["api", "sessions"] and parts[4] == "stop" and self.command == "POST":
+                self.body(); return self.respond(200, app.stop(parts[3]))
             if len(parts) == 5 and parts[1:3] == ["api", "sessions"] and app.runtime:
                 session = app.session(parts[3])
                 if parts[4] == "details" and self.command == "GET":

@@ -51,7 +51,7 @@ struct RootView: View {
             welcome
         } else {
             NavigationSplitView {
-                if store.online || store.connecting {ChatListView(store:store,selection:$openChat)} else {OfflineView(store:store) {setup=true}}
+                Group {if store.online || store.connecting {ChatListView(store:store,selection:$openChat)} else {OfflineView(store:store) {setup=true}}}.navigationSplitViewColumnWidth(min:320,ideal:360)
             } detail: {
                 NavigationStack {
                     if let openChat {
@@ -59,7 +59,7 @@ struct RootView: View {
                         else {ContentUnavailableView("Opening this chat",systemImage:"bubble.left",description:Text("If it doesn’t open, it may no longer be on your Mac."))}
                     } else {ContentUnavailableView("Choose a chat",systemImage:"bubble.left.and.text.bubble.right").background(PageBackground())}
                 }
-            }
+            }.background(PageBackground())
         }
     }
 }

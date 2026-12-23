@@ -23,6 +23,8 @@ def allowed(payload,directory):
     enrolled=any(s['provider']=='claude' and s['id']==sid and s['workspace']==cwd for s in config.get('sessions',[]))
     if enrolled:return True
     if not config.get('discoveryEnabled'):return False
+    # A chat started from a phone can ask before it has been indexed.
+    if str(path) in config.get('approvedProjects',[]):return True
     row=Catalog(root/'catalog.sqlite3',config['computer']['id']).session('claude',sid)
     return bool(row and Path(row['cwd']).resolve()==path)
 
