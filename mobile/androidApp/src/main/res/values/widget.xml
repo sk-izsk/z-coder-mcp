@@ -1,0 +1,8 @@
+<resources>
+    <string name="widget_description">What needs you, and how much Claude and Codex have left</string>
+    <string name="widget_empty">Nothing needs you</string>
+    <color name="widget_surface">#FFFFFFFF</color>
+    <color name="widget_text">#FF14172B</color>
+    <color name="widget_note">#FF545A75</color>
+    <color name="widget_needs_you">#FF875100</color>
+</resources>

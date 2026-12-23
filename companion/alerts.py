@@ -4,9 +4,9 @@ import json
 import re
 from zoneinfo import ZoneInfo
 
-DEFAULTS={'questions':True,'approvals':True,'failures':True,'finished':True,'messages':False,'quota':True,
+DEFAULTS={'questions':True,'approvals':True,'failures':True,'finished':True,'messages':False,'quota':True,'summary':False,
           'quiet':False,'quietFrom':'22:00','quietTo':'08:00','timezone':''}
-SWITCH={'question':'questions','approval':'approvals','failed':'failures','finished':'finished','message':'messages'}
+SWITCH={'question':'questions','approval':'approvals','failed':'failures','finished':'finished','message':'messages','summary':'summary'}
 CLOCK=re.compile(r'([01]\d|2[0-3]):[0-5]\d')
 
 

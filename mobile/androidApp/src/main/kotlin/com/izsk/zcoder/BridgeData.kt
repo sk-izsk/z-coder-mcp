@@ -145,7 +145,7 @@ data class BridgeUiState(
     val activeKey: String? = null, val history: BridgeHistory? = null,
     val steps:List<BridgeStep> = emptyList(),val focus:Long?=null,val hits:List<MessageHit> = emptyList(),val changes:ProjectChanges?=null,
     val byProject:Boolean=false,val prompts:List<String> = emptyList(),val share:SharedDraft?=null,
-    val launch:LaunchOptions?=null,val starting:Boolean=false,val startNote:String?=null,
+    val usageHistory:UsageHistory?=null,val launch:LaunchOptions?=null,val starting:Boolean=false,val startNote:String?=null,
     val messages: List<BridgeMessage> = emptyList(), val nextBefore: Long? = null,
     val loadingHistory: Boolean = false, val sending: Boolean = false, val delivery: String? = null,
     val hidden: Set<String> = emptySet(), val drafts: Map<String, String> = emptyMap(),
@@ -255,7 +255,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         poll?.cancel(); epoch++; activeEpoch++; connection = next
         mutable.value = mutable.value.copy(connecting = true, online = false, error = null, keyRejected = false,
             snapshot = null, activeKey = null, history = null, messages = emptyList(), sending = false,
-            activeSession = null, details = null, usage = null, selectedComputer=saved.values.find {it.link==link.trim()}?.id, health = null, devices = emptyList(), alerts = null)
+            activeSession = null, details = null, usage = null, usageHistory = null, selectedComputer=saved.values.find {it.link==link.trim()}?.id, health = null, devices = emptyList(), alerts = null)
         val attempt = epoch
         viewModelScope.launch {
             if (refresh() && attempt == epoch) {
@@ -306,7 +306,9 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private fun link(computer:String):BridgeConnection? = if(computer==mutable.value.selectedComputer) connection else saved[computer]?.let {BridgeCodec.connection(it.link)}
     private suspend fun loadInbox(computer:String) {
         val next=BridgeCodec.inbox(call(link(computer) ?: return,"/api/inbox"))
-        if(next.computer.id==computer) mutable.value=mutable.value.copy(inboxes=mutable.value.inboxes+(computer to next))
+        if(next.computer.id==computer) {
+            mutable.value=mutable.value.copy(inboxes=mutable.value.inboxes+(computer to next));HomeWidget.inbox(getApplication(),next)
+        }
     }
     private suspend fun refreshInbox(computer:String?) {
         try {loadInbox(computer ?: return)} catch(cancel:CancellationException) {throw cancel} catch(_:Exception) { /* Connection state is reported by refresh. */ }
@@ -376,8 +378,16 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     }
     suspend fun refreshUsage() {
         val current = connection ?: return; val attempt = epoch
-        try { val usage = BridgeCodec.usage(call(current, "/api/usage")); if (attempt == epoch) {mutable.value = mutable.value.copy(usage = usage);BridgeNotifications.initialUsage(getApplication(),mutable.value.selectedComputer.orEmpty(),usage)} }
+        try { val usage = BridgeCodec.usage(call(current, "/api/usage")); if (attempt == epoch) {mutable.value = mutable.value.copy(usage = usage);BridgeNotifications.initialUsage(getApplication(),mutable.value.selectedComputer.orEmpty(),usage)};HomeWidget.usage(getApplication(),usage) }
         catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { /* Keep source timestamps on last-known data. */ }
+    }
+    fun loadUsageHistory() {
+        val current=connection ?: return;val attempt=epoch
+        viewModelScope.launch {
+            refreshUsage()
+            try {val next=BridgeCodec.usageHistory(call(current,"/api/usage/history"));if(attempt==epoch) mutable.value=mutable.value.copy(usageHistory=next)}
+            catch(cancel:CancellationException) {throw cancel} catch(_:Exception) { /* Keep what is shown; connection state is reported by refresh. */ }
+        }
     }
     fun redeemReset(binding:String) {
         val current=connection ?: return

@@ -62,7 +62,7 @@ struct ComputerSettingsView: View {
             if let alerts=store.alerts {
                 Section {
                     toggle("questions","Questions",alerts.questions);toggle("approvals","Permission requests",alerts.approvals);toggle("failures","Failed tasks",alerts.failures)
-                    toggle("finished","Finished tasks",alerts.finished);toggle("messages","Every new message",alerts.messages);toggle("quota","Usage limits and resets",alerts.quota);toggle("quiet","Quiet hours",alerts.quiet)
+                    toggle("finished","Finished tasks",alerts.finished);toggle("messages","Every new message",alerts.messages);toggle("quota","Usage limits and resets",alerts.quota);toggle("summary","Daily summary at 8 pm",alerts.summary);toggle("quiet","Quiet hours",alerts.quiet)
                     if alerts.quiet {clock("quietFrom","From",alerts.quietFrom);clock("quietTo","Until",alerts.quietTo)}
                     Button("Allow notifications",systemImage:"bell") {Task {await store.allowNotifications()}}
                 } header: {Text("Alerts on this device")} footer: {Text(store.pushStatus)}.listRowBackground(Color.panel)

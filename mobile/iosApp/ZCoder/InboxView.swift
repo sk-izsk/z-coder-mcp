@@ -24,7 +24,7 @@ struct InboxView: View {
                         Button {open(row.computer,row.item.sessionKey)} label: {
                             HStack(spacing:12) {
                                 ProviderMark(provider:row.item.provider)
-                                VStack(alignment:.leading,spacing:2) {Text(row.item.title).font(.subheadline.weight(.semibold)).lineLimit(2);Text(place(row.computer,row.item.project)).font(.footnote).foregroundStyle(.secondary)}
+                                VStack(alignment:.leading,spacing:2) {Text(row.item.title).font(.subheadline.weight(.semibold)).lineLimit(2);Text(place(row.computer,row.item.project)).font(.footnote).foregroundStyle(Color.needsYouNote)}
                                 Spacer();Image(systemName:"chevron.right").font(.footnote).foregroundStyle(.secondary)
                             }.contentShape(.rect)
                         }.buttonStyle(.plain).accessibilityHint("Opens the chat")
@@ -79,9 +79,9 @@ struct RequestCard: View {
             HStack(spacing:8) {NeedsYouDot();Text(request.approval?.title ?? (request.kind=="approval" ? "Permission needed":request.state=="resolution_unknown" ? "Asked on the desktop":"Needs your answer")).font(.headline)}
             if let approval=request.approval,let question=request.questions.first?.text {ApprovalBody(question:question,approval:approval,enabled:request.canResolve && !busy,submit:submit)}
             else {ChoicesBody(request:request,enabled:request.canResolve && !busy,submit:submit)}
-            if !request.canResolve {Text("Answer this one in the desktop app.").font(.footnote).foregroundStyle(.secondary)}
-            else if let expires=request.expiresAt {Text("Goes back to the Mac at \(shortTime(expires.doubleValue)) if you don’t answer.").font(.footnote).foregroundStyle(.secondary)}
-        }.foregroundStyle(Color.primary,Color.needsYouNote).panel(needsYou:true).id(request.id)
+            if !request.canResolve {Text("Answer this one in the desktop app.").font(.footnote).foregroundStyle(Color.needsYouNote)}
+            else if let expires=request.expiresAt {Text("Goes back to the Mac at \(shortTime(expires.doubleValue)) if you don’t answer.").font(.footnote).foregroundStyle(Color.needsYouNote)}
+        }.panel(needsYou:true).id(request.id)
     }
 }
 
@@ -102,7 +102,7 @@ private struct ApprovalBody: View {
                 .padding(12).frame(maxWidth:.infinity,alignment:.leading).background(Color.page,in:.rect(cornerRadius:12))
         }
         if !approval.input.isEmpty {Button(full ? "Show less":"Show the full request") {full.toggle()}.font(.subheadline)}
-        if !approval.folder.isEmpty {Text("In \(approval.folder)").font(.footnote).foregroundStyle(.secondary)}
+        if !approval.folder.isEmpty {Text("In \(approval.folder)").font(.footnote).foregroundStyle(Color.needsYouNote)}
         Text(approval.riskLabel).font(.subheadline.weight(.semibold)).foregroundStyle(approval.risk=="high" ? Color.danger:.primary)
         if denying {TextField("What should it do instead? (optional)",text:$reason,axis:.vertical).lineLimit(1...4).padding(12).background(Color.panel,in:.rect(cornerRadius:14))}
         HStack(spacing:12) {

@@ -6,6 +6,7 @@ HTTP handlers and the discovery worker cannot accidentally share transactions.
 from __future__ import annotations
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ import threading
 import time
 import uuid
 
+from companion.events import stamp
 from companion.questions import extract_questions
 from companion.steps import extract
 
@@ -228,6 +230,7 @@ class Catalog:
             CREATE TABLE IF NOT EXISTS telemetry(
               provider TEXT NOT NULL, session TEXT NOT NULL, request TEXT NOT NULL, payload TEXT NOT NULL,
               PRIMARY KEY(provider,session,request));
+            CREATE INDEX IF NOT EXISTS telemetry_time ON telemetry(json_extract(payload,'$.observedAt'));
             CREATE TABLE IF NOT EXISTS steps(
               provider TEXT NOT NULL, session TEXT NOT NULL, id TEXT NOT NULL, after INTEGER NOT NULL, payload TEXT NOT NULL,
               PRIMARY KEY(provider,session,id));
@@ -358,6 +361,7 @@ class Catalog:
                 value = {"kind": "codex_cumulative", "info": payload["info"], "observedAt": row.get("timestamp"), "source": "provider_transcript"}
                 db.execute("INSERT INTO telemetry VALUES(?,?,?,?) ON CONFLICT(provider,session,request) DO UPDATE SET payload=excluded.payload",
                            (source.provider, source.session_id, "latest", json.dumps(value)))
+                self._codex_day(db, source, payload["info"], row.get("timestamp"))
         else:
             msg = row.get("message", {})
             if row.get("sessionId") != source.session_id or row.get("type") != "assistant" or not isinstance(msg, dict):
@@ -373,6 +377,17 @@ class Catalog:
                 value = {"kind": "claude_request", "usage": msg["usage"], "model": model, "observedAt": row.get("timestamp"), "source": "provider_transcript"}
                 db.execute("INSERT INTO telemetry VALUES(?,?,?,?) ON CONFLICT(provider,session,request) DO UPDATE SET payload=excluded.payload",
                            (source.provider, source.session_id, msg["id"], json.dumps(value)))
+
+    def _codex_day(self, db, source, info, observed):
+        """Codex reports running totals, so each day keeps where it started and where it ended."""
+        total, last = ((info.get(name) or {}).get("total_tokens") for name in ("total_token_usage", "last_token_usage"))
+        if not isinstance(total, int) or not stamp(observed):
+            return
+        key = (source.provider, source.session_id, "day:" + datetime.fromtimestamp(stamp(observed)).date().isoformat())
+        old = db.execute("SELECT payload FROM telemetry WHERE provider=? AND session=? AND request=?", key).fetchone()
+        start = json.loads(old[0])["start"] if old else max(0, total - (last if isinstance(last, int) else total))
+        model = db.execute("SELECT model FROM sessions WHERE provider=? AND id=?", key[:2]).fetchone()[0]
+        db.execute("INSERT OR REPLACE INTO telemetry VALUES(?,?,?,?)", (*key, json.dumps({"start": start, "end": total, "model": model, "observedAt": observed})))
 
     def _steps(self, db, source, row):
         new, results = extract(source.provider, row, source.session_id)
@@ -537,7 +552,13 @@ class Catalog:
 
     def telemetry(self, provider, sid):
         with self.db() as db:
-            return [json.loads(r[0]) for r in db.execute("SELECT payload FROM telemetry WHERE provider=? AND session=? AND request != 'activity'", (provider, sid))]
+            return [json.loads(r[0]) for r in db.execute("SELECT payload FROM telemetry WHERE provider=? AND session=? AND request != 'activity' AND request NOT LIKE 'day:%'", (provider, sid))]
+
+    def token_records(self, since):
+        """(provider, folder, request, payload) of every token report since a UTC timestamp."""
+        with self.db() as db:
+            return [(r[0], r[1], r[2], json.loads(r[3])) for r in db.execute("SELECT t.provider,s.cwd,t.request,t.payload FROM telemetry t JOIN sessions s ON s.provider=t.provider AND s.id=t.session "
+                "WHERE json_extract(t.payload,'$.observedAt')>=? AND t.request NOT IN ('activity','latest')", (since,))]
 
     def search(self, query, device="default", limit=50):
         """Messages from every visible chat, newest first."""

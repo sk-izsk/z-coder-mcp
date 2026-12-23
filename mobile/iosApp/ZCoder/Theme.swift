@@ -17,6 +17,9 @@ extension Color {
     /// Small text on the marigold card.
     static let needsYouNote=pair(0x6B4A14,0xD6BC8C)
     static let danger=pair(0xB3261E,0xFF9B94)
+    /// Chart colours, checked together for colour blindness in both modes. Text never wears them.
+    static let claudeMark=pair(0xC2476B,0xD9607F)
+    static let codexMark=pair(0x4351CC,0x7483F2)
     static let online=pair(0x237A52,0x4CC38A)
 }
 

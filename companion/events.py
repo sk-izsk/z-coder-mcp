@@ -9,6 +9,7 @@ import threading
 import time
 
 from companion.alerts import DEFAULTS, changed
+from companion.telemetry import tokens, week
 
 
 def stamp(value):
@@ -64,6 +65,9 @@ class EventStore:
             event = {**json.loads(payload), 'sequence': sequence, 'kind': kind, 'createdAt': created}
             newest.setdefault(event.get('sessionKey'), event)
         return list(newest.values())
+
+    def count(self, kind, since):
+        with self.db() as db: return db.execute('SELECT COUNT(*) FROM events WHERE kind=? AND created>?', (kind, since)).fetchone()[0]
 
     def dismiss(self, device, sequences):
         if not isinstance(sequences, list) or len(sequences) > 500 or any(isinstance(s, bool) or not isinstance(s, int) for s in sequences):
@@ -135,6 +139,19 @@ class EventPump:
             try: self.scan(); self.app.push.flush(self.app.events,self.app.pairing,self.app.alert_wanted)
             except Exception: pass  # One unavailable transcript must not terminate event collection.
             self.stop_event.wait(5)
+    def summary(self, now=None):
+        """One look back at the day. shortcut: always at 20:00 on the Mac's clock, add a time setting if someone asks."""
+        now=now or datetime.now().astimezone()
+        if now.hour<20:return
+        day=now.date().isoformat()
+        if self.app.events.observe('summary',day)==day:return
+        midnight=now.replace(hour=0,minute=0,second=0,microsecond=0).timestamp()
+        done,failed=(self.app.events.count(kind,midnight) for kind in ('finished','failed'))
+        used=sum(v for k,v in week(self.app.runtime.catalog,now,1)['days'][0].items() if k!='day')
+        if not done and not failed and not used:return
+        plural=lambda n:f"{n} task{'' if n==1 else 's'}"
+        parts=[plural(done)+' finished']+([plural(failed)+' stopped with an error'] if failed else [])+([tokens(used)+' tokens used'] if used else [])
+        self.app.events.append('summary:'+day,'summary',{'title':'Today on '+self.app.config['computer']['name'],'body':', '.join(parts)+'.'})
     def scan(self):
         from companion.usage_collector import load_usage
         self.app.events.usage(load_usage(self.app.directory/'account-usage.json'))
@@ -159,3 +176,4 @@ class EventPump:
                         approval=question.get('kind')=='approval'
                         self.app.events.append('question:'+key+':'+question['id'],'approval' if approval else 'question',{'title':row['title'],'body':'Needs your permission' if approval else 'Needs your answer','sessionKey':key,'provider':row['provider'],'requestId':question['id']})
             if not cursor: break
+        self.summary()

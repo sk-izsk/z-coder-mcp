@@ -128,7 +128,7 @@ import com.google.mlkit.vision.barcode.common.Barcode
             item {SectionTitle("Alerts on this phone")}
             item {Panel {
                 listOf(Triple("questions","Questions",alerts.questions),Triple("approvals","Permission requests",alerts.approvals),Triple("failures","Failed tasks",alerts.failures),
-                    Triple("finished","Finished tasks",alerts.finished),Triple("messages","Every new message",alerts.messages),Triple("quota","Usage limits and resets",alerts.quota),Triple("quiet","Quiet hours",alerts.quiet)).forEach {(name,label,on)->
+                    Triple("finished","Finished tasks",alerts.finished),Triple("messages","Every new message",alerts.messages),Triple("quota","Usage limits and resets",alerts.quota),Triple("summary","Daily summary at 8 pm",alerts.summary),Triple("quiet","Quiet hours",alerts.quiet)).forEach {(name,label,on)->
                     Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(on,role=Role.Switch) {model.setAlert(name,it)},verticalAlignment=Alignment.CenterVertically) {Text(label,Modifier.weight(1f));Switch(on,null)}
                 }
                 if(alerts.quiet) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {TimeButton("From",alerts.quietFrom) {model.setAlert("quietFrom",it)};TimeButton("Until",alerts.quietTo) {model.setAlert("quietTo",it)}}

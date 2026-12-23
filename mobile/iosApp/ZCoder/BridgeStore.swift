@@ -83,6 +83,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
     var hits:[MessageHit]=[]
     var changes:ProjectChanges?
     var launch:LaunchOptions?
+    var usageHistory:UsageHistory?
     var starting=false
     var startNote:String?
     @ObservationIgnored private var launchCommand=(asked:[String](),id:"")
@@ -167,7 +168,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
             polling?.cancel(); epoch += 1; selectionEpoch += 1; connection=next
             let attempt=epoch
             snapshot=nil; online=false; connecting=true; error=nil; keyRejected=false
-            activeKey=nil; history=nil; messages=[]; sending=false;selectedSession=nil;details=nil;usage=nil;notificationChat=nil;health=nil;devices=[];alerts=nil
+            activeKey=nil; history=nil; messages=[]; sending=false;selectedSession=nil;details=nil;usage=nil;usageHistory=nil;notificationChat=nil;health=nil;devices=[];alerts=nil
             if await refresh(), attempt==epoch {
                 await configurePush()
                 do {if remember {try saveProfiles()}}
@@ -578,6 +579,11 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
         do {let text=try await request(connection,"/api/usage");let next=try BridgeCodec.shared.usage(value:text);if attempt==epoch {usage=next;await initialUsage(next)}}
         catch { }
     }
+    func loadUsageHistory() async {
+        await refreshUsage()
+        guard let connection else {return};let attempt=epoch
+        if let next=try? BridgeCodec.shared.usageHistory(value:try await request(connection,"/api/usage/history")),attempt==epoch {usageHistory=next}
+    }
     func loadDetails(_ key:String) async {
         guard let connection else {return};let attempt=epoch
         do {let text=try await request(connection,"/api/sessions/\(key)/details");let next=try BridgeCodec.shared.details(value:text);if attempt==epoch && activeKey==key {details=next}}
@@ -704,7 +710,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
     nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse,withCompletionHandler completionHandler:@escaping @Sendable ()->Void) {
         let info=response.notification.request.content.userInfo
         let computer=info["computer"] as? String ?? "";let session=info["session"] as? String ?? "";let kind=info["kind"] as? String ?? ""
-        let key=session.isEmpty && (kind.hasPrefix("usage") || kind=="reset_available") ? "@usage":session
+        let key=session.isEmpty && (kind.hasPrefix("usage") || kind=="reset_available" || kind=="summary") ? "@usage":session
         let requestID=info["request"] as? String
         let choices=info["choices"] as? [String] ?? []
         let index=Int(response.actionIdentifier.replacingOccurrences(of:"choice-",with:""))

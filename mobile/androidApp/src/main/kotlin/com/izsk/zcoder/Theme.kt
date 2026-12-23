@@ -35,6 +35,8 @@ private val dark = darkColorScheme(
     surfaceContainerHigh=Color(0xFF1B1E2C),surfaceContainerHighest=Color(0xFF232738),outline=Color(0xFF7B819C),outlineVariant=Color(0xFF2B2F42),
     error=Color(0xFFFF9B94),
 )
+/** Chart colours, checked together for colour blindness in both modes. Text never wears them. */
+internal fun providerColor(provider:String,dark:Boolean):Color = if(provider=="claude") {if(dark) Color(0xFFD9607F) else Color(0xFFC2476B)} else if(dark) Color(0xFF7483F2) else Color(0xFF4351CC)
 internal val Color.Companion.Online:Color @Composable get() = if(isSystemInDarkTheme()) Color(0xFF4CC38A) else Color(0xFF237A52)
 
 @Composable internal fun ZCoderTheme(content:@Composable ()->Unit) =

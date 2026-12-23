@@ -117,7 +117,7 @@ internal suspend fun checkEvents(context:Context,only:String?=null):List<SavedCo
     return SavedComputer.all(ConnectionVault(context)).filter {only==null || it.id==only}.filterNot {computer->
         suspend fun check(link:String) {
             val connection=BridgeCodec.connection(link)
-            BridgeNotifications.poll(context,connection,computer.id,device);BridgePush.register(context,connection,device)
+            BridgeNotifications.poll(context,connection,computer.id,device);BridgePush.register(context,connection,device);HomeWidget.fetch(context,connection,device)
         }
         try {
             try {check(computer.link)} catch(cancel:CancellationException) {throw cancel}

@@ -75,4 +75,16 @@ class BridgeWireTest {
         assertEquals(latest.map {it.sequence}.sorted(),latest.map {it.sequence})
     }
 
+    @Test fun usageNumbersReadWell() {
+        assertEquals(listOf("999","1.2K","12.4M","2B"),listOf(999L,1200L,12_400_000L,2_000_000_000L).map(BridgeCodec::tokens))
+        assertEquals("The Claude part would cost about $3.05 through the paid API.",BridgeCodec.apiValue(UsageCost(3.049,3.05,"estimated")))
+        assertEquals("The Claude part would cost about $1.00 to $2.50 through the paid API, not counting models without a known price.",BridgeCodec.apiValue(UsageCost(1.0,2.5,"partial_estimate")))
+        assertEquals(null,BridgeCodec.apiValue(UsageCost()))
+        val usage=BridgeCodec.usage("""{"accounts":[{"provider":"claude","label":"Claude","windows":[{"id":"a","label":"A","pace":"runs_out","runsOutAt":"2026-01-01T00:00:00Z"}]}],"suggestion":"x"}""")
+        assertEquals("runs_out",usage.accounts[0].windows[0].pace);assertEquals("x",usage.suggestion)
+    }
+    @Test fun aLaunchLeavesOutDefaults() {
+        assertEquals("""{"provider":"claude","project":"/p","text":"Hi","model":null,"effort":"high","commandId":"c"}""",BridgeCodec.launch("claude","/p"," Hi ","","high","c"))
+        assertEquals("s",BridgeCodec.receipt("""{"status":"started","sessionKey":"s"}""").sessionKey)
+    }
 }

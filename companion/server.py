@@ -21,7 +21,7 @@ from companion.liveness import announce
 from companion.app import App, Problem, load_config
 from companion.pairing import PairingError, qr_svg
 from companion.paths import state_directory
-from companion.telemetry import chat_telemetry
+from companion.telemetry import chat_telemetry, week
 from companion.usage_collector import load_usage
 
 WEB = Path(__file__).parent / "web"
@@ -203,6 +203,8 @@ def handler(app, allowed_hosts):
                 return self.respond(200, app.options() if self.command == "GET" else app.launch(self.body()))
             if path == "/api/usage" and self.command == "GET":
                 return self.respond(200, load_usage(app.directory / "account-usage.json"))
+            if path == "/api/usage/history" and self.command == "GET" and app.runtime:
+                return self.respond(200, week(app.runtime.catalog))
             if path in ("/api/downloads/android", "/api/downloads/ipad") and self.command == "GET" and not parsed.query:
                 name = "z-coder-debug.apk" if path.endswith("android") else "z-coder-unsigned.ipa"
                 artifact = WEB.parent.parent / "dist" / name

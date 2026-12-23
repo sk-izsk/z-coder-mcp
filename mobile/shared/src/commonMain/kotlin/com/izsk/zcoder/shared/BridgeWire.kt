@@ -51,7 +51,7 @@ class BridgeConnection(val baseUrl: String, val token: String) {
 }
 @Serializable data class InboxEvent(val sequence:Long,val kind:String,val createdAt:Double=0.0,val sessionKey:String,val provider:String,val title:String,val project:String="",val preview:String="")
 @Serializable data class AlertSettings(val questions:Boolean=true,val approvals:Boolean=true,val failures:Boolean=true,val finished:Boolean=true,
-    val messages:Boolean=false,val quota:Boolean=true,val quiet:Boolean=false,val quietFrom:String="22:00",val quietTo:String="08:00")
+    val messages:Boolean=false,val quota:Boolean=true,val summary:Boolean=false,val quiet:Boolean=false,val quietFrom:String="22:00",val quietTo:String="08:00")
 @Serializable data class BridgePresence(val mode:String="auto",val answering:String="phone")
 @Serializable data class BridgeInbox(val computer:BridgeComputer,val presence:BridgePresence=BridgePresence(),val waiting:List<InboxItem> = emptyList(),val recent:List<InboxEvent> = emptyList())
 @Serializable data class BridgeHistory(
@@ -102,13 +102,18 @@ class BridgeConnection(val baseUrl: String, val token: String) {
     val tokens: TokenMetrics = TokenMetrics(), val context: ContextMetrics = ContextMetrics(),
     val cost: CostMetrics = CostMetrics(), val observedAt: String? = null, val coverage: String = "")
 @Serializable data class UsageWindow(val id: String, val label: String, val usedPercent: Double? = null,
-    val remainingPercent: Double? = null, val resetsAt: String? = null, val windowSeconds: Double? = null)
+    val remainingPercent: Double? = null, val resetsAt: String? = null, val windowSeconds: Double? = null,
+    val pace:String="",val runsOutAt:String?=null)
 @Serializable data class ResetCredit(val id:String, val title:String="Banked reset", val description:String="", val status:String="unknown", val resetType:String="unknown", val expiresAt:String?=null)
 @Serializable data class ResetSummary(val availability:String="unavailable",val availableCount:Int?=null,val credits:List<ResetCredit> = emptyList())
 @Serializable data class UsageAccount(val provider: String, val label: String, val plan: String? = null,
     val windows: List<UsageWindow> = emptyList(), val source: String = "", val sourceUpdatedAt: String? = null,
     val stale: Boolean = true, val availability: String = "unavailable", val resets:ResetSummary?=null,val accountBinding:String?=null)
-@Serializable data class UsageSnapshot(val accounts: List<UsageAccount> = emptyList(), val stale: Boolean = true)
+@Serializable data class UsageSnapshot(val accounts: List<UsageAccount> = emptyList(), val stale: Boolean = true,val suggestion:String?=null)
+@Serializable data class UsageDay(val day:String,val claude:Long=0,val codex:Long=0) {val total:Long get()=claude+codex}
+@Serializable data class UsageShare(val name:String,val tokens:Long)
+@Serializable data class UsageCost(val minimum:Double?=null,val maximum:Double?=null,val measurement:String="unavailable")
+@Serializable data class UsageHistory(val days:List<UsageDay> = emptyList(),val projects:List<UsageShare> = emptyList(),val models:List<UsageShare> = emptyList(),val cost:UsageCost=UsageCost())
 
 @Serializable data class ProviderHealth(val version:String?=null,val ok:Boolean=false,val detail:String="")
 @Serializable data class HookHealth(val projects:List<String> = emptyList(),val missing:List<String> = emptyList())
@@ -176,7 +181,7 @@ object BridgeCodec {
     /** What a lock screen or a push without a connection may say. */
     fun alertText(kind:String):String = when(kind) {
         "question"->"A question needs your answer";"approval"->"A request needs your permission";"failed"->"A task stopped with an error"
-        "finished"->"A task finished";"message"->"New message";else->"Usage changed"
+        "finished"->"A task finished";"message"->"New message";"summary"->"Your daily summary is ready";else->"Usage changed"
     }
     @Throws(Exception::class) fun session(value:String):BridgeSession = json.decodeFromString(value)
     @Throws(Exception::class) fun hits(value:String):List<MessageHit> = json.decodeFromString<HitList>(value).results
@@ -191,6 +196,19 @@ object BridgeCodec {
         val tests=steps.lastOrNull {it.passed!=null}?.let {if((it.failed ?: 0)>0) " ${count(it.failed!!,"test","tests")} failed." else " ${count(it.passed!!,"test","tests")} passed."}.orEmpty()
         val error=if("error" in by) " Stopped with an error." else ""
         return ((if(parts.isEmpty()) "" else parts.joinToString(", ").replaceFirstChar {it.uppercase()}+".")+tests+error).trim()
+    }
+    @Throws(Exception::class) fun usageHistory(value:String):UsageHistory = json.decodeFromString(value)
+    /** 12400000 as 12.4M. */
+    fun tokens(value:Long):String {
+        val (size,unit)=listOf(1_000_000_000L to "B",1_000_000L to "M",1_000L to "K").firstOrNull {value>=it.first} ?: return value.toString()
+        val tenths=value*10/size
+        return "${tenths/10}"+(if(tenths%10==0L) "" else ".${tenths%10}")+unit
+    }
+    fun dollars(value:Double):String {val cents=kotlin.math.round(value*100).toLong();return "$${cents/100}."+(cents%100).toString().padStart(2,'0')}
+    /** What the same Claude requests would have cost through the paid API; null when nothing could be priced. */
+    fun apiValue(cost:UsageCost):String? {
+        val low=cost.minimum ?: return null;val high=cost.maximum ?: low
+        return "The Claude part would cost about "+dollars(low)+(if(high-low>=0.01) " to "+dollars(high) else "")+" through the paid API"+(if(cost.measurement=="partial_estimate") ", not counting models without a known price." else ".")
     }
     @Throws(Exception::class) fun launchOptions(value:String):LaunchOptions = json.decodeFromString(value)
     /** An empty model or effort means the provider's own default. */

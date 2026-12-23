@@ -68,7 +68,7 @@ internal enum class Tab(val label:String,val icon:Int) {Inbox("Inbox",R.drawable
     LaunchedEffect(incomingChat) {incomingChat?.let {if(state.selectedComputer!=it.first) model.switchComputer(it.first)}}
     LaunchedEffect(state.online,state.selectedComputer,incomingChat) {incomingChat?.let {
         if(state.online && state.selectedComputer==it.first) {
-            if(it.second=="@usage") {model.select(null);tab=Tab.Usage} else {tab=Tab.Chats;model.select(it.second)}
+            if(it.second=="@usage") {model.select(null);tab=Tab.Usage} else if(it.second=="@inbox") {model.select(null);tab=Tab.Inbox} else {tab=Tab.Chats;model.select(it.second)}
             setChat(null)
         }
     }}
