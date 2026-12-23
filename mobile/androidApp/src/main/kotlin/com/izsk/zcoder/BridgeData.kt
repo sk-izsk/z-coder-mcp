@@ -155,7 +155,7 @@ data class BridgeUiState(
     val activeKey: String? = null, val history: BridgeHistory? = null,
     val steps:List<BridgeStep> = emptyList(),val focus:Long?=null,val hits:List<MessageHit> = emptyList(),val changes:ProjectChanges?=null,
     val byProject:Boolean=false,val prompts:List<String> = emptyList(),val share:SharedDraft?=null,
-    val updating:Boolean=false,val usageHistory:UsageHistory?=null,val launch:LaunchOptions?=null,val starting:Boolean=false,val startNote:String?=null,
+    val updating:Boolean=false,val usageHistory:UsageHistory?=null,val launch:LaunchOptions?=null,val choices:Map<String,ModelChoice> = emptyMap(),val starting:Boolean=false,val startNote:String?=null,
     val messages: List<BridgeMessage> = emptyList(), val nextBefore: Long? = null,
     val loadingHistory: Boolean = false, val sending: Boolean = false, val delivery: String? = null,
     val hidden: Set<String> = emptySet(), val drafts: Map<String, String> = emptyMap(),
@@ -641,6 +641,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             if(mutable.value.activeKey==key) mutable.value=mutable.value.copy(changes=next)
         }
     }
+    fun choose(key:String,choice:ModelChoice) {mutable.value=mutable.value.copy(choices=mutable.value.choices+(key to choice))}
     fun loadLaunch() {
         val current=connection ?: return
         mutable.value=mutable.value.copy(launch=null,startNote=null)
@@ -704,7 +705,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         if(files.any {it.status!="ready"}) return
         val text = draftFor(key).ifBlank {if(files.isNotEmpty()) "Please review the attached files." else ""}
         if (text.isBlank() || text.length > 8000 || mutable.value.sending || !mutable.value.online || "${mutable.value.snapshot?.computer?.id}:$key" in mutable.value.uncertainKeys) return
-        submit(current, key, "/api/sessions/$key/messages", BridgeCodec.attachmentCommand(text, UUID.randomUUID().toString(),files.map {it.id}))
+        submit(current, key, "/api/sessions/$key/messages", BridgeCodec.attachmentCommand(text, UUID.randomUUID().toString(),files.map {it.id},mutable.value.choices[key]))
     }
     private fun submit(current: BridgeConnection, key: String, path: String, body: String) {
         val attempt = epoch

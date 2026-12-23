@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -19,7 +20,7 @@ from tools.codex_queue_test import execute
 from companion.questions import extract_questions
 from companion.question_bridge import QuestionBridge, save
 from companion.runtime import DiscoveryRuntime
-from companion.catalog import Source
+from companion.catalog import CODEX_OWN, Source
 from companion.usage_collector import UsageCollector
 from companion.events import EventStore, EventPump
 from companion.attachments import AttachmentStore
@@ -74,6 +75,8 @@ def read_messages(session, before=None, limit=200):
             parts = message.get("content", [])
             text = "\n".join(p.get("text", "") for p in parts
                              if isinstance(p, dict) and p.get("type") in ("input_text", "output_text"))
+            if role == "user" and text.startswith(CODEX_OWN):
+                continue
         else:
             if data.get("sessionId") == session["id"]:
                 identity = True
@@ -147,6 +150,10 @@ class App:
         self.runtime = None
         self.usage_collector = None
         self.codex = launch.CodexThreads(self.codex_binary, self.bridge)
+        # Chats a phone started here, with the model and effort chosen for each.
+        try: self.launched = json.loads((self.directory / "launched.json").read_text())
+        except (OSError, ValueError): self.launched = {}
+        self.sent = {}
         self.events = EventStore(self.directory)
         self.attachments = AttachmentStore(self.directory)
         self.pairing = PairingAuthority(self.directory)
@@ -180,6 +187,10 @@ class App:
             history = self.runtime.catalog.page(session["provider"], session["id"], before, limit)
         else:
             history = read_messages(session, before, limit)
+        if key in self.launched and not history["messages"] and before is None:
+            entry = self.launched[key]
+            # Its own stream, so that the real transcript replaces this copy of the first message.
+            history.update(messages=[{"id": key + ":0", "role": "user", "text": entry["text"], "timestamp": entry["startedAt"], "sequence": 0}], streamId="starting")
         if session["provider"] == "claude":
             active = self.bridge.pending(session["id"])
             if active:
@@ -226,6 +237,12 @@ class App:
 
     def claude_activity(self, session):
         """Claude's own live registry is exact; the hook file covers sessions without one."""
+        started = self.launched.get("claude:" + session["id"], {}).get("at", 0)
+        if time.time() - started < 180:
+            # Claude calls itself idle while it loads, up to a minute before it takes the message.
+            try: written = Path(session["transcript"]).stat().st_mtime if Path(session["transcript"]).is_file() else 0
+            except OSError: written = 0
+            if written < started: return "working"
         try:
             live=json.loads(Path(session["registry"]).read_text())
             if live["sessionId"]==session["id"] and live.get("status"):
@@ -233,6 +250,7 @@ class App:
                 # Anything but busy, such as waiting at a prompt on the Mac, must not leave an older "working" showing.
                 return {"busy":"working","idle":"idle"}.get(live["status"],"unknown")
         except (OSError,ValueError,KeyError,TypeError):pass
+        if time.time()-started<30:return "working"  # Picked up a moment ago and not registered yet.
         try:
             state=json.loads((self.directory/"activity"/(session["id"]+".json")).read_text())
             if 0<=time.time()-state["updatedAt"]<900:return state["state"]
@@ -263,14 +281,67 @@ class App:
                 found = self.runtime.session(provider, sid, binary)
                 if found:
                     if provider == "codex" and self.codex.live(sid):
-                        found.update(background=True, sendMode="inbox", statusDetail="Started from Z Coder and running on your Mac.")
-                    return found
+                        found.update(background=True, canSend=not self.is_protected(found), sendMode="inbox", statusDetail="Started from Z Coder and running on your Mac.")
+                    return self.started_here(key, found)
             raise Problem(404, "Conversation not found on this computer.")
         enrolled=self.sessions[key]
         if self.runtime:
             live=self.runtime.session(enrolled["provider"],enrolled["id"],enrolled.get("binary") or self.codex_binary)
             return {**enrolled,**(live or {})}
         return enrolled
+
+    def started_here(self, key, session):
+        """A chat a phone started can be starting still, or let go so that the desktop app can open it."""
+        entry = self.launched.get(key)
+        if not entry or self.is_protected(session): return session
+        if not Path(session["transcript"]).is_file():
+            if session["provider"] == "codex": return session
+            return {**session, "background": True, "statusDetail": "Claude is starting. If nothing happens within a few minutes, run this on the Mac: claude attach " + session["id"][:8]}
+        if (not session["canSend"] or session["sendMode"] == "queued") and entry["project"] in launch.approved(load_config(self.directory)):
+            return {**session, "canSend": True, "sendMode": "resume", "statusDetail": "Not running. You can continue it here or in the desktop app."}
+        return session
+
+    def remember(self, key, **changes):
+        with self.lock:
+            self.launched[key] = {**self.launched.get(key, {}), **changes}
+            save(self.directory / "launched.json", self.launched)
+
+    def can_choose_model(self, key, session):
+        return key in self.launched and not self.is_protected(session) and bool(session.get("canSend")) and (session.get("background") or session.get("sendMode") == "resume")
+
+    def resume_codex(self, session, entry, text, chosen):
+        """False when the Codex app has the chat open, which then takes the message from its queue."""
+        try: self.codex.resume(session["id"], entry["project"], text, *(reversed(chosen) if chosen else ()))
+        except launch.OpenElsewhere:
+            if chosen: raise Problem(409, "This chat is open in the Codex app on the Mac. Change its model there.")
+            return False
+        if chosen: self.remember("codex:" + session["id"], model=chosen[0], effort=chosen[1])
+        return True
+
+    def hand_back(self):
+        """The desktop apps cannot continue a chat that runs in the background, so finished ones are let go while someone uses the Mac.
+
+        While nobody is there they stay ready, because picking one up again takes Claude up to a minute.
+        shortcut: this also ends `claude attach` in a terminal, check for one if people use both.
+        """
+        idle = presence.idle_seconds()
+        if idle is not None and idle >= presence.AWAY_AFTER: return
+        self.codex.let_go()
+        waiting = []
+        for key, entry in list(self.launched.items()):
+            # A message just sent may not show as work yet.
+            if not key.startswith("claude:") or time.time() - max(entry["at"], self.sent.get(key, 0)) < 30: continue
+            session = self.session(key)
+            if session["background"] and session["canSend"] and self.claude_activity(session) == "idle" and not self.bridge.pending(session["id"]) and not self.bridge.pending(key): waiting.append((key, session["id"]))
+        states = {r.get("sessionId"): r.get("state") for r in launch.agents()} if waiting else {}
+        for key, sid in waiting:
+            if states.get(sid) != "done": continue
+            with self.lock:
+                if key in self.busy: continue
+                self.busy.add(key)
+            try: launch.stop_claude(sid)
+            finally:
+                with self.lock: self.busy.discard(key)
 
     def list_sessions(self, query="", provider=None, before=None, limit=50, device="default", only=None):
         if self.runtime:
@@ -288,11 +359,11 @@ class App:
                 preview=(("Needs your permission: " if pending[0].get("kind")=="approval" else "Needs your answer: ")+(pending[0].get("approval",{}).get("command") or pending[0]["questions"][0]["text"])[:200]) if pending else row["preview"]
                 sessions.append({"key": key, "id": row["id"], "provider": row["provider"], "title": row["title"],
                     "project": Path(row["cwd"]).name or "Project unavailable", "projectPath": row["cwd"],
-                    "computerId": self.config["computer"]["id"], "preview": preview, "model": row["model"] or None,
+                    "computerId": self.config["computer"]["id"], "preview": preview, "model": row["model"] or self.launched.get(key, {}).get("model"), "effort": self.launched.get(key, {}).get("effort"),
                     "updatedAt": row["updated"], "pinned": bool(row["pinned"]), "muted": bool(row["muted"]), "renamed": bool(row["custom_title"]), "archived": bool(row["archived"]), "unread": bool(pending) or row["latest_sequence"] > row["read_sequence"],
                     "latestSequence": row["latest_sequence"], "availability": "available" if active else "read_only",
                     "statusDetail": session.get("statusDetail", "Read-only history"), "sendMode": session.get("sendMode", "unavailable"),
-                    "capabilities": {"readMessages": True, "sendMessage": active, "observeQuestions": True, "stop": bool(session.get("background")) and not self.is_protected(session),
+                    "capabilities": {"readMessages": True, "sendMessage": active, "observeQuestions": True, "stop": bool(session.get("background")) and not self.is_protected(session), "changeModel": self.can_choose_model(key, session),
                         "resolveStructuredQuestion": not self.is_protected(session) and (any(q.get("canResolve") and q.get("kind")!="approval" for q in pending) or row["provider"] == "claude" and bool(session.get("questionHookEnabled"))), "answerApproval": any(q.get("canResolve") and q.get("kind")=="approval" for q in pending)}})
             encoded = base64.urlsafe_b64encode(json.dumps(cursor).encode()).decode() if cursor else None
             return {"computer": self.config["computer"], "sessions": sessions, "nextCursor": encoded,
@@ -353,10 +424,10 @@ class App:
             save(receipt, record)
         try:
             key = launch.start_claude(project, text, model, effort) if provider == "claude" else self.codex.start(project, text, model, effort)
+            now = datetime.now(timezone.utc)
+            self.remember(key, project=project, model=model, effort=effort, text=text, at=now.timestamp(), startedAt=now.isoformat())
+            self.runtime.catalog.seed(provider, key.split(":", 1)[1], project, launch.title(text), text)
             record.update(status="started", sessionKey=key, message="Started on your Mac.")
-            for _ in range(30):
-                if self.runtime.session(provider, key.split(":", 1)[1]): break
-                time.sleep(0.3)
         except launch.LaunchError as error: record.update(status="rejected", message=str(error))
         except (OSError, TimeoutError, KeyError, subprocess.TimeoutExpired): pass
         save(receipt, record); return record
@@ -378,6 +449,11 @@ class App:
         if session.get("canSend") is False:
             raise Problem(409, session.get("statusDetail", "This conversation is read-only."))
         text, command_id = body.get("text"), body.get("commandId")
+        chosen = None
+        if body.get("model") or body.get("effort"):
+            if not self.can_choose_model(key, session): raise Problem(409, "This chat belongs to the desktop app. Change its model there.")
+            try: chosen = launch.choice(session["provider"], body.get("model"), body.get("effort"), launch.CLAUDE if session["provider"] == "claude" else self.codex.models())
+            except (launch.LaunchError, TimeoutError) as error: raise Problem(400, str(error))
         if not isinstance(text, str) or not text.strip() or len(text) > 8000:
             raise Problem(400, "Enter a message of 1–8,000 characters.")
         try:
@@ -390,7 +466,7 @@ class App:
         except (ValueError, TypeError): raise Problem(400,"An attachment is unavailable or incomplete.")
         if references:
             text += "\n\nAttachments saved on this computer (use file-reading tools when needed):\n"+"\n".join(references)
-        digest = hashlib.sha256(json.dumps([key, original_text, attachment_ids] if attachment_ids else [key, original_text]).encode()).hexdigest()
+        digest = hashlib.sha256(json.dumps(([key, original_text, attachment_ids] if attachment_ids else [key, original_text]) + (list(chosen) if chosen else [])).encode()).hexdigest()
         receipt = self.directory / "commands" / (command_id + ".json")
         receipt.parent.mkdir(exist_ok=True, mode=0o700)
         with self.lock:
@@ -414,6 +490,10 @@ class App:
                 self.busy.remove(key)
                 raise
         try:
+            # Read again now that nothing else can touch this chat: it may have been let go a moment ago.
+            session = self.session(key)
+            entry = self.launched.get(key, {})
+            if chosen == (entry.get("model"), entry.get("effort")): chosen = None
             # Verify the configured transcript identity before any dispatch.
             if self.runtime and self.runtime.catalog.session(session["provider"], session["id"]):
                 # Indexing validates Codex file identity and filters Claude records by session ID.
@@ -427,17 +507,31 @@ class App:
             if self.bridge.pending(key) or (session["provider"] == "claude" and (self.bridge.pending(session["id"]) or any(q["state"] == "pending" for q in history["questions"]))):
                 raise Problem(409, "The assistant is waiting for a question answer. Use its available answer form before sending another message.")
             if session["provider"] == "codex" and self.codex.live(session["id"]):
-                self.codex.send(session["id"], text)
+                if chosen and session["id"] in self.codex.turns: raise Problem(409, "Codex is still working. Wait or stop it before changing the model.")
+                self.codex.send(session["id"], text, *(reversed(chosen) if chosen else ()))
+                if chosen: self.remember(key, model=chosen[0], effort=chosen[1])
+                result = {"status": "sent_to_inbox"}
+            elif session.get("sendMode") == "resume" and session["provider"] == "codex" and self.resume_codex(session, entry, text, chosen):
                 result = {"status": "sent_to_inbox"}
             elif session["provider"] == "codex":
                 experiment = {"threadId": session["id"], "marker": command_id,
                               "command": [session["binary"], "queue", "--thread", session["id"], "--message", text]}
                 result = execute(experiment, self.directory / "commands" / (command_id + "-provider.json"))
+            elif session.get("sendMode") == "resume" or chosen:
+                if session.get("sendMode") != "resume" and self.claude_activity(session) != "idle": raise Problem(409, "Claude is still working. Wait or stop it before changing the model.")
+                if time.time() - entry["at"] < 15: raise Problem(409, "Claude is still picking up the last message. Try again in a moment.")
+                model, effort = chosen or (entry.get("model"), entry.get("effort"))
+                launch.resume_claude(session["id"], entry["project"], text, model, effort)
+                self.remember(key, model=model, effort=effort, at=time.time())
+                result = {"status": "sent_to_inbox"}
             else:
                 result = claude_send(session, text)
+            self.sent[key] = time.time()
             record.update(status=result["status"], deliveryConfirmed=False)
         except Problem as error:
             record.update(status="rejected", message=error.message)
+        except launch.LaunchError as error:
+            record.update(status="rejected", message=str(error))
         except Exception:
             record.update(status="unknown", message="Delivery could not be confirmed. Check the conversation before sending again.")
         finally:

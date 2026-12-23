@@ -35,6 +35,7 @@ class PrototypeTests(unittest.TestCase):
 
     def test_only_public_messages_are_returned(self):
         self.write([self.header(), {"type": "response_item", "payload": {"type": "reasoning", "content": "hidden"}},
+                    self.codex("user", "# AGENTS.md instructions for /test\n<environment_context></environment_context>"),
                     self.codex("user", "hello"), self.codex("assistant", "reply")])
         result = read_messages(self.session)
         self.assertEqual([m["text"] for m in result["messages"]], ["hello", "reply"])

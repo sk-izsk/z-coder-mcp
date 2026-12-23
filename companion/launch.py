@@ -20,6 +20,7 @@ SHELL=['/bin/zsh','-lc','exec "$0" "$@"'] if Path('/bin/zsh').exists() else []
 
 
 class LaunchError(ValueError):pass
+class OpenElsewhere(LaunchError):pass
 
 
 def approved(config):
@@ -40,36 +41,58 @@ def approve(directory,folder,remove=False):
     save(file,config);return projects
 
 
-def start_claude(project,text,model,effort):
+def background(project,text,model,effort,*options):
+    """Hand Claude one message in the background; returns the short ID it prints."""
     binary=claude_binary()
     if not binary:raise LaunchError('Claude Code is not installed on this computer.')
-    title=' '.join(text.split())[:60]
     # "--" keeps a message that starts with a dash from being read as an option. Manual mode asks before every change.
-    result=subprocess.run([*SHELL,binary,'--bg','--name='+title,'--permission-mode','manual',*(['--model',model] if model else []),*(['--effort',effort] if effort else []),'--',text],
+    result=subprocess.run([*SHELL,binary,'--bg',*options,'--permission-mode','manual',*(['--model',model] if model else []),*(['--effort',effort] if effort else []),'--',text],
         cwd=project,capture_output=True,text=True,timeout=40,stdin=subprocess.DEVNULL)
     if result.returncode:
         reason=(result.stderr or result.stdout).strip()
         raise LaunchError('Open this project in Claude Code on the Mac once and trust it, then try again.' if 'trust' in reason.lower() else 'Claude could not start: '+(reason.splitlines() or ['no reason given'])[-1][:200])
     short=re.search(r'\b[0-9a-f]{8}\b',result.stdout)
+    if not short:raise OSError('Claude did not report the chat.')
+    return short[0]
+
+
+def title(text):return ' '.join(text.split())[:60]
+
+
+def start_claude(project,text,model,effort):
+    """Returns as soon as Claude names the chat. Its transcript can take a minute more, longer than a phone waits."""
+    short=background(project,text,model,effort,'--name='+title(text))
     for _ in range(20):
-        row=next((r for r in agents() if short and r.get('id')==short[0]),{})
-        sid=row.get('sessionId')
-        if sid and any((Path.home()/'.claude/projects').glob('*/'+sid+'.jsonl')):return 'claude:'+sid
+        sid=next((r.get('sessionId') for r in agents() if r.get('id')==short),None)
+        if sid:return 'claude:'+sid
         time.sleep(.5)
-    if not short:raise OSError('Claude did not report the new chat.')
-    # No record yet means a setup prompt, which only the Mac can show. Claude still reports it as working.
-    raise LaunchError(f'Claude is waiting for a setup answer in this project. On the Mac, run: claude attach {short[0]}')
+    raise LaunchError(f'Claude is waiting for a setup answer in this project. On the Mac, run: claude attach {short}')
+
+
+def resume_claude(sid,project,text,model,effort):
+    """Carry on one chat, in the same conversation, with the given model and effort."""
+    rows=[r for r in agents() if r.get('sessionId')==sid]
+    if any(r.get('kind')!='background' for r in rows):raise LaunchError('This chat is open on the Mac. Continue it there, or close it there first.')
+    # Restarting it now would lose the message it is on.
+    if any(r.get('pid') and r.get('state')!='done' for r in rows):raise LaunchError('Claude is still busy with the last message. Try again in a moment.')
+    if rows:
+        # A listed entry keeps its old model, and resuming beside it would make a copy. Removing it keeps the conversation.
+        if any(r.get('pid') for r in rows):stop_claude(sid)
+        if claude('rm',sid[:8]).returncode:raise LaunchError('Claude kept unfinished work for this chat. Continue it on the Mac.')
+    if background(project,text,model,effort,'--resume',sid)!=sid[:8]:raise OSError('Claude continued this in another chat.')
+
+
+def claude(*arguments):
+    return subprocess.run([*SHELL,claude_binary() or 'claude',*arguments],capture_output=True,text=True,timeout=20,stdin=subprocess.DEVNULL)
 
 
 def agents():
-    result=subprocess.run([*SHELL,claude_binary() or 'claude','agents','--json','--all'],capture_output=True,text=True,timeout=15,stdin=subprocess.DEVNULL)
-    try:return [r for r in json.loads(result.stdout) if isinstance(r,dict)]
+    try:return [r for r in json.loads(claude('agents','--json','--all').stdout) if isinstance(r,dict)]
     except ValueError:return []
 
 
 def stop_claude(sid):
-    result=subprocess.run([*SHELL,claude_binary() or 'claude','stop',sid[:8]],capture_output=True,text=True,timeout=20,stdin=subprocess.DEVNULL)
-    if result.returncode:raise LaunchError('Claude did not stop. Try again, or stop it on the Mac.')
+    if claude('stop',sid[:8]).returncode:raise LaunchError('Claude did not stop. Try again, or stop it on the Mac.')
 
 
 def unwrap(command):
@@ -82,20 +105,21 @@ def unwrap(command):
 class CodexThreads:
     """Codex chats started here. They run in this companion's own Codex process, so it can stop them and answer their requests.
 
-    Chats opened in the Codex desktop app belong to that app and are never resumed here.
+    Codex lets one program at a time write to a chat, so the desktop app cannot continue one until `let_go`.
     """
     def __init__(self,binary,bridge):
         self.binary,self.bridge=binary,bridge
         self.process=None;self.lock=threading.RLock();self.write=threading.Lock();self.number=0
-        self.waiting={};self.threads={};self.turns={};self.items={};self.listed=(0,[])
+        self.waiting={};self.threads={};self.turns={};self.items={};self.listed=(0,[]);self.used=0
 
     def _ensure(self):
         with self.lock:
+            self.used=time.time()
             if self.process and self.process.poll() is None:return
             if not self.binary:raise LaunchError('Codex is not installed on this computer.')
             self.threads.clear();self.turns.clear();self.items.clear()
             self.process=subprocess.Popen([*SHELL,self.binary,'app-server','--listen','stdio://'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,bufsize=1)
-            threading.Thread(target=self._read,args=(self.process,),daemon=True).start()
+            self.reader=threading.Thread(target=self._read,args=(self.process,),daemon=True);self.reader.start()
             self.call('initialize',{'clientInfo':{'name':'zcoder','title':'Z Coder','version':'1.0'},'capabilities':{'experimentalApi':True}},ready=False)
             self._send({'method':'initialized','params':{}})
 
@@ -111,7 +135,9 @@ class CodexThreads:
             if not slot['done'].wait(timeout):raise TimeoutError('Codex did not answer.')
         except (OSError,ValueError):raise LaunchError('Codex stopped. Try again.')
         finally:self.waiting.pop(number,None)
-        if 'error' in slot:raise LaunchError('Codex: '+str((slot['error'] or {}).get('message','request failed'))[:200])
+        if 'error' in slot:
+            reason=str((slot['error'] or {}).get('message','request failed'))[:200]
+            raise OpenElsewhere('This chat is open in the Codex app on the Mac.') if 'active writer' in reason else LaunchError('Codex: '+reason)
         return slot.get('result') or {}
 
     def _read(self,process):
@@ -179,12 +205,25 @@ class CodexThreads:
         thread=self.call('thread/start',{'cwd':project,'approvalPolicy':'on-request','sandbox':'workspace-write',**({'model':model} if model else {})})['thread']['id']
         self.threads[thread]=project;self.send(thread,text,effort);return 'codex:'+thread
 
+    def resume(self,thread,project,text,effort=None,model=None):
+        """Carry on a chat that was let go. Raises OpenElsewhere while another program has it."""
+        self.call('thread/resume',{'threadId':thread,'cwd':project,'approvalPolicy':'on-request','sandbox':'workspace-write','excludeTurns':True})
+        self.threads[thread]=project;self.send(thread,text,effort,model)
+
+    def let_go(self):
+        """Free every finished chat for the desktop app. Only ending the process does; unsubscribing keeps them locked.
+
+        shortcut: one running chat keeps the others, use a process for each chat if that gets in the way.
+        """
+        with self.lock:
+            if self.threads and not self.turns and not self.waiting and time.time()-self.used>30:self.close()
+
     def live(self,thread):return bool(self.process and self.process.poll() is None and thread in self.threads)
 
-    def send(self,thread,text,effort=None):
+    def send(self,thread,text,effort=None,model=None):
         content=[{'type':'text','text':text}];turn=self.turns.get(thread)
         if turn:return self.call('turn/steer',{'threadId':thread,'expectedTurnId':turn,'input':content})
-        self.call('turn/start',{'threadId':thread,'input':content,**({'effort':effort} if effort else {})})
+        self.call('turn/start',{'threadId':thread,'input':content,**({'model':model} if model else {}),**({'effort':effort} if effort else {})})
 
     def stop(self,thread):
         turn=self.turns.get(thread)
@@ -195,7 +234,16 @@ class CodexThreads:
         self.process.terminate()
         try:self.process.wait(timeout=3)
         except subprocess.TimeoutExpired:self.process.kill();self.process.wait()
-        self.process.stdin.close();self.process.stdout.close()
+        # Its last act clears the running turns, which must not touch the next process.
+        self.reader.join(timeout=3);self.process.stdin.close();self.process.stdout.close()
+        self.threads.clear()
+
+
+def choice(provider,model,effort,models):
+    known=next((m for m in models if m['id']==model),None)
+    if model and not known:raise LaunchError('Choose one of the listed models.')
+    if effort and effort not in (known['efforts'] if known else EFFORTS if provider=='claude' else []):raise LaunchError('Choose one of the listed effort levels.')
+    return model or None,effort or None
 
 
 def check(config,body,models):
@@ -204,10 +252,7 @@ def check(config,body,models):
     if provider not in ('claude','codex'):raise LaunchError('Choose Claude or Codex.')
     if project not in approved(config):raise LaunchError('This project is not approved on the Mac.')
     if not isinstance(text,str) or not text.strip() or len(text)>8000:raise LaunchError('Enter a message of 1–8,000 characters.')
-    known=next((m for m in models if m['id']==model),None)
-    if model and not known:raise LaunchError('Choose one of the listed models.')
-    if effort and effort not in (known['efforts'] if known else EFFORTS if provider=='claude' else []):raise LaunchError('Choose one of the listed effort levels.')
-    return provider,project,text.strip(),model or None,effort or None
+    return provider,project,text.strip(),*choice(provider,model,effort,models)
 
 
 if __name__=='__main__':

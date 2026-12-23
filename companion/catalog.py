@@ -50,6 +50,10 @@ def _text(parts):
                      and not p["text"].startswith("<system-reminder>"))
 
 
+# Codex records what it tells itself as if the user had written it.
+CODEX_OWN = ("# AGENTS.md instructions", "<environment_context>", "<skill>", "<turn_aborted>")
+
+
 def public_message(provider, row, session_id):
     if not isinstance(row, dict):
         return None
@@ -71,6 +75,8 @@ def public_message(provider, row, session_id):
     if peer:
         wrapped = re.search(r"<cross-session-message\b[^>]*>\s*([\s\S]*?)\s*</cross-session-message>", text)
         text = wrapped[1] if wrapped else text.removeprefix("Another Claude session sent a message:\n").split("\n\nThis came from another Claude session", 1)[0]
+    if provider == "codex" and role == "user" and text.startswith(CODEX_OWN):
+        return None
     if role not in ("user", "assistant") or not text.strip():
         return None
     timestamp = row.get("timestamp")
@@ -253,6 +259,8 @@ class Catalog:
             END;
             CREATE VIRTUAL TABLE IF NOT EXISTS session_search USING fts5(text);
             """)
+            # Imported before these were recognized.
+            db.execute("DELETE FROM messages WHERE provider='codex' AND role='user' AND (" + " OR ".join(["text GLOB ?"] * len(CODEX_OWN)) + ")", [start + "*" for start in CODEX_OWN])
             db.commit()
         os.chmod(self.path, 0o600)
 
@@ -261,6 +269,12 @@ class Catalog:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         return closing(db)
+
+    def seed(self, provider, sid, cwd, title, preview):
+        """List a chat that was just started, before its provider has written a transcript."""
+        with self.lock, self.db() as db:
+            db.execute("INSERT OR IGNORE INTO sessions(provider,id,path,cwd,title,preview,updated) VALUES(?,?,'',?,?,?,?)", (provider, sid, cwd, title, preview[:300], time.time()))
+            db.commit()
 
     def ingest(self, source: Source):
         """Import one bounded chunk; unfinished rows are retried without advancing."""

@@ -6,6 +6,8 @@ import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.flow.first
 import kotlin.math.sin
@@ -57,7 +59,7 @@ import kotlinx.coroutines.launch
     val files=model.filesFor(chat.key)
     val listState=rememberLazyListState();var followLatest by remember(chat.key) {mutableStateOf(state.focus==null)}
     var stopping by remember(chat.key) {mutableStateOf(false)}
-    if(stopping) AlertDialog({stopping=false},title={Text("Stop this chat?")},text={Text(if(chat.provider=="claude") "Changes it already made stay. To carry on later, open the chat in Claude Code on the Mac." else "Changes it already made stay. You can send another message to carry on.")},
+    if(stopping) AlertDialog({stopping=false},title={Text("Stop this chat?")},text={Text("Changes it already made stay. You can send another message to carry on.")},
         confirmButton={TextButton({stopping=false;model.stop(chat.key)}) {Text("Stop",color=MaterialTheme.colorScheme.error)}},dismissButton={TextButton({stopping=false}) {Text("Keep going")}})
     val currentMessages by rememberUpdatedState(state.messages)
     // Activity sits under the message it followed.
@@ -131,7 +133,9 @@ import kotlinx.coroutines.launch
         if(!followLatest || state.viewingEarlier || state.hasNewer) FilledTonalButton(onClick={followLatest=true;model.latest()},modifier=Modifier.align(Alignment.CenterHorizontally)) {Glyph(R.drawable.ic_down);Text("Latest",Modifier.padding(start=4.dp))}
         val blocked=state.history?.questions?.any {it.state=="pending"}==true
         if(!chat.capabilities.sendMessage || blocked) Text(if(blocked) "Answer the pending question before sending another message." else chat.statusDetail,Modifier.padding(16.dp),style=MaterialTheme.typography.bodySmall)
-        else Row(Modifier.padding(12.dp).clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.surface.copy(alpha=.95f)).border(1.dp,MaterialTheme.colorScheme.outline.copy(alpha=.25f),RoundedCornerShape(28.dp)).padding(8.dp),verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        else Column {
+        ModelPicker(state,chat,model)
+        Row(Modifier.padding(start=12.dp,end=12.dp,bottom=12.dp).clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.surface.copy(alpha=.95f)).border(1.dp,MaterialTheme.colorScheme.outline.copy(alpha=.25f),RoundedCornerShape(28.dp)).padding(8.dp),verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             val draft=model.draftFor(chat.key)
             var adding by remember {mutableStateOf(false)}
             Box {
@@ -148,6 +152,31 @@ import kotlinx.coroutines.launch
             }
             OutlinedTextField(draft,model::draft,placeholder={Text("Message ${chat.providerName}")},modifier=Modifier.weight(1f),maxLines=5,shape=RoundedCornerShape(22.dp))
             Button(onClick=model::send,enabled=(draft.isNotBlank() || files.isNotEmpty()) && files.all {it.status=="ready"} && draft.length<=8000 && !state.sending && !uncertain && state.historyError==null,shape=CircleShape,contentPadding=PaddingValues(12.dp),modifier=Modifier.size(48.dp)) {Glyph(R.drawable.ic_send,"Send message")}
+        }
+        }
+    }
+}
+
+@Composable private fun ModelPicker(state:BridgeUiState,chat:BridgeSession,model:BridgeViewModel) {
+    var open by remember(chat.key) {mutableStateOf(false)}
+    LaunchedEffect(chat.key) {if(state.launch==null) model.loadLaunch()}
+    val options=state.launch ?: com.izsk.zcoder.shared.LaunchOptions()
+    val choice=state.choices[chat.key]?.takeIf {chat.capabilities.changeModel} ?: options.current(chat)
+    Box(Modifier.padding(horizontal=12.dp)) {
+        val label=options.label(chat,choice)
+        TextButton({open=true},Modifier.heightIn(min=48.dp).semantics {contentDescription="Model: $label"}) {Text(label,style=MaterialTheme.typography.labelLarge);Glyph(R.drawable.ic_down,modifier=Modifier.padding(start=4.dp).size(16.dp))}
+        DropdownMenu(open,{open=false}) {
+            @Composable fun option(name:String,on:Boolean,next:com.izsk.zcoder.shared.ModelChoice)=DropdownMenuItem({Text(name)},{model.choose(chat.key,next);open=false},Modifier.semantics {selected=on},trailingIcon={if(on) Glyph(R.drawable.ic_check)})
+            if(!chat.capabilities.changeModel) Quiet("This chat belongs to the desktop app. Change its model there.",Modifier.padding(horizontal=16.dp,vertical=8.dp).widthIn(max=260.dp))
+            else if(state.launch==null) Quiet(state.startNote ?: "Loading models…",Modifier.padding(16.dp).widthIn(max=260.dp))
+            else {
+                options.models(chat.provider).forEach {option(it.name,it.id==choice.model,options.switch(chat.provider,choice,it.id))}
+                val efforts=options.efforts(chat.provider,choice.model)
+                if(efforts.isNotEmpty()) {
+                    HorizontalDivider();Text("Effort",Modifier.padding(horizontal=12.dp,vertical=8.dp),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    efforts.forEach {option(BridgeCodec.effortName(it),it==choice.effort,com.izsk.zcoder.shared.ModelChoice(choice.model,it))}
+                }
+            }
         }
     }
 }

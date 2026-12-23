@@ -93,4 +93,13 @@ class BridgeWireTest {
         assertEquals("""{"provider":"claude","project":"/p","text":"Hi","model":null,"effort":"high","commandId":"c"}""",BridgeCodec.launch("claude","/p"," Hi ","","high","c"))
         assertEquals("s",BridgeCodec.receipt("""{"status":"started","sessionKey":"s"}""").sessionKey)
     }
+    @Test fun aChatShowsAndSendsItsModel() {
+        val options=BridgeCodec.launchOptions("""{"claude":[{"id":"opus","name":"Opus","efforts":["low","max"]},{"id":"haiku","name":"Haiku","efforts":["low"]}],"codex":[{"id":"gpt-5-mini","name":"Mini"},{"id":"gpt-5","name":"GPT-5"}]}""")
+        val chat=BridgeSession("claude:1","1","mac","claude","Chat","p",BridgeCapabilities(),model="claude-opus-5-6",effort="max")
+        val now=options.current(chat);assertEquals(ModelChoice("opus","max"),now);assertEquals("Opus, Max",options.label(chat,now))
+        val next=options.switch("claude",now,"haiku");assertEquals(ModelChoice("haiku",""),next);assertEquals("Haiku",options.label(chat,next))
+        assertEquals("gpt-5",options.current(chat.copy(provider="codex",model="gpt-5")).model)
+        assertEquals("some-model",options.label(chat.copy(model="some-model",effort=null),ModelChoice("","")))
+        assertTrue("\"model\":\"haiku\"" in BridgeCodec.attachmentCommand("hi","id",emptyList(),next));assertFalse("model" in BridgeCodec.attachmentCommand("hi","id",emptyList()))
+    }
 }

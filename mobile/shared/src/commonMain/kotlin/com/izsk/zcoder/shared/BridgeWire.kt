@@ -17,12 +17,13 @@ class BridgeConnection(val baseUrl: String, val token: String, val fingerprint: 
 @Serializable data class BridgeCapabilities(
     val readMessages: Boolean = false, val sendMessage: Boolean = false,
     val resolveStructuredQuestion: Boolean = false, val answerApproval: Boolean = false, val stop: Boolean = false,
+    val changeModel: Boolean = false,
 )
 @Serializable data class BridgeSession(
     val key: String, val id: String, val computerId: String, val provider: String,
     val title: String, val project: String, val capabilities: BridgeCapabilities,
     val preview: String = "", val availability: String = "unknown", val statusDetail: String = "",
-    val model: String? = null, val unread: Boolean = false, val latestSequence: Long = 0,
+    val model: String? = null, val effort: String? = null, val unread: Boolean = false, val latestSequence: Long = 0,
     val updatedAt: Double = 0.0, val projectPath: String = "", val archived: Boolean = false,
     val pinned:Boolean=false,val muted:Boolean=false,val renamed:Boolean=false,
 ) {
@@ -83,11 +84,22 @@ class BridgeConnection(val baseUrl: String, val token: String, val fingerprint: 
 }
 @Serializable data class LaunchProject(val path:String,val name:String)
 @Serializable data class LaunchModel(val id:String,val name:String,val efforts:List<String> = emptyList())
+data class ModelChoice(val model:String,val effort:String)
 @Serializable data class LaunchOptions(val projects:List<LaunchProject> = emptyList(),val claude:List<LaunchModel> = emptyList(),val codex:List<LaunchModel> = emptyList()) {
     fun models(provider:String):List<LaunchModel> = if(provider=="claude") claude else codex
+    /** What a chat uses now. Claude reports full names such as claude-haiku-5-5 for the model listed as haiku. */
+    fun current(chat:BridgeSession):ModelChoice {
+        val used=chat.model.orEmpty();val known=models(chat.provider)
+        return ModelChoice((known.find {it.id==used} ?: known.find {it.id in used})?.id.orEmpty(),chat.effort.orEmpty())
+    }
+    fun efforts(provider:String,model:String):List<String> = models(provider).find {it.id==model}?.efforts.orEmpty()
+    /** The same effort with another model, where that model has it. */
+    fun switch(provider:String,choice:ModelChoice,model:String) = ModelChoice(model,choice.effort.takeIf {it in efforts(provider,model)}.orEmpty())
+    fun label(chat:BridgeSession,choice:ModelChoice):String =
+        listOf(models(chat.provider).find {it.id==choice.model}?.name ?: chat.model ?: "Model",BridgeCodec.effortName(choice.effort)).filter {it.isNotEmpty()}.joinToString(", ")
 }
 @Serializable private data class LaunchCommand(val provider:String,val project:String,val text:String,val model:String?,val effort:String?,val commandId:String)
-@Serializable private data class SendCommand(val text: String, val commandId: String, val attachments:List<String> = emptyList())
+@Serializable private data class SendCommand(val text: String, val commandId: String, val attachments:List<String> = emptyList(),val model:String?=null,val effort:String?=null)
 @Serializable private data class AnswerCommand(val answers: Map<String, List<String>>, val text:Map<String,String> = emptyMap())
 @Serializable private data class ReadCommand(val sequence: Long)
 @Serializable private data class VisibilityCommand(val hidden: Boolean)
@@ -183,7 +195,9 @@ object BridgeCodec {
     @Throws(Exception::class) fun details(value: String): ChatTelemetry = json.decodeFromString(value)
     @Throws(Exception::class) fun usage(value: String): UsageSnapshot = json.decodeFromString(value)
     fun command(text: String, commandId: String): String = json.encodeToString(SendCommand(text, commandId))
-    fun attachmentCommand(text:String, commandId:String, attachments:List<String>):String = json.encodeToString(SendCommand(text,commandId,attachments))
+    /** `choice` only when the user picked another model or effort for this chat. */
+    fun attachmentCommand(text:String, commandId:String, attachments:List<String>,choice:ModelChoice?=null):String =
+        json.encodeToString(SendCommand(text,commandId,attachments,choice?.model?.ifEmpty {null},choice?.effort?.ifEmpty {null}))
     /** `text` is an answer in the user's own words, or why an approval was denied. */
     fun answer(answers: Map<String, List<String>>, text:Map<String,String> = emptyMap()): String = json.encodeToString(AnswerCommand(answers,text.mapValues {it.value.trim()}.filterValues {it.isNotEmpty()}))
     @Throws(Exception::class) fun alerts(value:String):AlertSettings = json.decodeFromString(value)

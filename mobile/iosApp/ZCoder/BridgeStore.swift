@@ -96,6 +96,8 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
     var hits:[MessageHit]=[]
     var changes:ProjectChanges?
     var launch:LaunchOptions?
+    /// The model and effort picked for a chat, sent with its next message.
+    var choices:[String:ModelChoice]=[:]
     var usageHistory:UsageHistory?
     var starting=false
     var startNote:String?
@@ -716,7 +718,7 @@ private struct SavedComputer:Codable {let id:String;let name:String;var link:Str
         let draft=draftFor(key)
         let text=draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && !attachments.isEmpty ? "Please review the attached files.":draft
         guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,text.count<=8000 else {return}
-        await submit(connection,key:key,path:"/api/sessions/\(key)/messages",body:BridgeCodec.shared.attachmentCommand(text:text,commandId:UUID().uuidString,attachments:attachments.map {$0.id}),clearDraft:true)
+        await submit(connection,key:key,path:"/api/sessions/\(key)/messages",body:BridgeCodec.shared.attachmentCommand(text:text,commandId:UUID().uuidString,attachments:attachments.map {$0.id},choice:choices[key]),clearDraft:true)
     }
     private func submit(_ connection:BridgeConnection,key:String,path:String,body:String,clearDraft:Bool) async {
         let attempt=epoch; sending=true; delivery="Submitting…"

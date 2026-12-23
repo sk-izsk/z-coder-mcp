@@ -136,6 +136,8 @@ class EventPump:
         if self.thread: self.thread.join(timeout=2)
     def loop(self):
         while not self.stop_event.is_set():
+            try: self.app.hand_back()
+            except Exception: pass  # Tried again on the next round.
             try: self.scan(); self.app.push.flush(self.app.events,self.app.pairing,self.app.alert_wanted)
             except Exception: pass  # One unavailable transcript must not terminate event collection.
             self.stop_event.wait(5)
@@ -165,10 +167,10 @@ class EventPump:
                 generation=history.get('streamId')
                 if latest:
                     previous=self.app.events.observe('message:'+key,{'id':latest['id'],'generation':generation})
-                    if previous and previous.get('generation')==generation and previous['id']!=latest['id'] and latest['role']=='assistant':
+                    if previous and previous.get('generation') in (generation,'starting') and previous['id']!=latest['id'] and latest['role']=='assistant':
                         self.app.events.append('message:'+key+':'+latest['id'],'message',{'title':row['title'],'body':'New assistant message', 'sessionKey':key,'provider':row['provider']})
                 ended=self.app.events.observe('outcome:'+key,{'outcome':history.get('outcome'),'at':history.get('outcomeAt'),'generation':generation})
-                if ended and ended['generation']==generation and history.get('outcome') and history['outcomeAt']!=ended['at']:
+                if ended and ended['generation'] in (generation,'starting') and history.get('outcome') and history['outcomeAt']!=ended['at']:
                     self.app.events.append(f"outcome:{key}:{history['outcomeAt']}",'finished' if history['outcome']=='done' else 'failed',
                         {'title':row['title'],'body':'Finished' if history['outcome']=='done' else 'Stopped with an error','sessionKey':key,'provider':row['provider'],'messageSequence':latest['sequence'] if latest else 0})
                 for question in history.get('questions',[]):

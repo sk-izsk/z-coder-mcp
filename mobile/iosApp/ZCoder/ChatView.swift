@@ -89,6 +89,7 @@ struct ChatView: View {
                 if !chat.capabilities.sendMessage || pendingQuestion {
                     Text(pendingQuestion ? "Answer the pending question before sending another message.":chat.statusDetail).font(.footnote).foregroundStyle(.secondary).padding().frame(maxWidth:.infinity).background(Color.page)
                 } else {
+                    ModelPicker(store:store,chat:chat).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,18)
                     HStack(alignment:.bottom,spacing:12) {
                         let draft=store.draftFor(chat.key).trimmingCharacters(in:.whitespacesAndNewlines)
                         Menu {
@@ -112,7 +113,7 @@ struct ChatView: View {
             }}
         }
         .confirmationDialog("Stop this chat?",isPresented:$stopping,titleVisibility:.visible) {Button("Stop",role:.destructive) {Task {await store.stop(chat.key)}}} message: {
-            Text(chat.provider=="claude" ? "Changes it already made stay. To carry on later, open the chat in Claude Code on the Mac.":"Changes it already made stay. You can send another message to carry on.")
+            Text("Changes it already made stay. You can send another message to carry on.")
         }
         .fileImporter(isPresented:$pickingFile,allowedContentTypes:[.item],allowsMultipleSelection:true) {result in
             if case .success(let urls)=result {Task {await store.attach(urls,to:chat.key)}}
@@ -130,6 +131,34 @@ struct ChatView: View {
         .task(id:chat.key) {if store.activeKey != chat.key {store.select(chat.key)}}
         .onDisappear {if !showingDetails && !showingChanges && store.activeKey==chat.key {store.select(nil)}}
         .sheet(isPresented:$reconnect) {ConnectionSheet(store:store)}
+    }
+}
+
+private struct ModelPicker: View {
+    let store:BridgeStore
+    let chat:BridgeSession
+    var body:some View {
+        let options=store.launch ?? LaunchOptions(projects:[],claude:[],codex:[])
+        let choice=(chat.capabilities.changeModel ? store.choices[chat.key]:nil) ?? options.current(chat:chat)
+        let label=options.label(chat:chat,choice:choice)
+        Menu {
+            if !chat.capabilities.changeModel {Text("This chat belongs to the desktop app. Change its model there.")}
+            else if store.launch==nil {Text(store.startNote ?? "Loading models…")}
+            else {
+                // Toggles, because a picker inside a menu drops its section heading.
+                Section("Model") {ForEach(options.models(provider:chat.provider),id:\.id) {model in
+                    Toggle(model.name,isOn:Binding(get:{model.id==choice.model},set:{_ in store.choices[chat.key]=options.switch(provider:chat.provider,choice:choice,model:model.id)}))
+                }}
+                let efforts=options.efforts(provider:chat.provider,model:choice.model)
+                if !efforts.isEmpty {
+                    Section("Effort") {ForEach(efforts,id:\.self) {effort in
+                        Toggle(BridgeCodec.shared.effortName(value:effort),isOn:Binding(get:{effort==choice.effort},set:{_ in store.choices[chat.key]=ModelChoice(model:choice.model,effort:effort)}))
+                    }}
+                }
+            }
+        } label: {HStack(spacing:4) {Text(label);Image(systemName:"chevron.down").imageScale(.small)}.font(.footnote.weight(.medium)).frame(minHeight:44).contentShape(.rect)}
+        .menuOrder(.fixed).accessibilityLabel("Model: "+label).accessibilityIdentifier("modelPicker")
+        .task(id:chat.key) {if store.launch==nil {await store.loadLaunch()}}
     }
 }
 

@@ -21,9 +21,13 @@ def install_claude(project):
     runtime=INSTALL/'runtime' if (INSTALL/'runtime/companion/claude_hooks.py').is_file() else ROOT
     command=shlex.join([sys.executable,str(runtime/'companion/claude_hooks.py')])
     question=command+' --question'
-    owned={shlex.join([sys.executable,str(base/name)]) for base in (ROOT,runtime) for name in ('companion/claude_hooks.py','prototype/claude_question_hook.py')}|{question}
+    scripts={str(base/name) for base in (ROOT,runtime) for name in ('companion/claude_hooks.py','prototype/claude_question_hook.py')}
+    # Whichever Python installed it: a second copy would ask the phone everything twice.
+    def owned(text):
+        try:return any(part in scripts for part in shlex.split(text or '')[:2])
+        except ValueError:return False
     for event,groups in hooks.items():
-        for group in groups:group['hooks']=[h for h in group.get('hooks',[]) if h.get('command') not in owned]
+        for group in groups:group['hooks']=[h for h in group.get('hooks',[]) if not owned(h.get('command'))]
         hooks[event]=[group for group in groups if group.get('hooks')]
 
     registrations=[('PreToolUse','AskUserQuestion',question,600),('PermissionRequest','*',command,600)]
